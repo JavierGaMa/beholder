@@ -46,7 +46,7 @@ A route file is a JSON document:
 | `routes[].match.host` | no | Only match requests to this host. Without it, the prefix matches on any host |
 | `routes[].target` | yes | Local service, as `http://127.0.0.1:<port>` or `http://localhost:<port>` |
 | `routes[].stripPrefix` | no | Remove the prefix before forwarding. Defaults to `true` |
-| `routes[].health` | no | Accepted and reserved. Health is currently a TCP connection check |
+| `routes[].health` | no | Path probed to check that the service is running, such as `/health`. Defaults to `/` |
 
 ## Local targets only
 
@@ -126,11 +126,15 @@ Each route shows one status:
 
 | Status | Meaning |
 | --- | --- |
-| **Ready** | The route is disabled and its target accepted a TCP connection |
-| **Not running** | The route is disabled and its target did not accept a connection |
+| **Ready** | The route is disabled and its target answered HTTP |
+| **Not running** | The route is disabled and its target did not answer HTTP |
 | **Checking** | The target has not been probed yet |
-| **Healthy** | The route is enabled and its target accepted a TCP connection |
-| **Unreachable** | The route is enabled and its target did not accept a connection within 500 ms |
+| **Healthy** | The route is enabled and its target answered HTTP |
+| **Unreachable** | The route is enabled and its target did not answer HTTP within 2 seconds |
+
+### Route health
+
+Beholder sends `GET <target><health>` to each route, or `GET <target>/` when the route has no `health` path. Any HTTP response counts as running, whatever its status, so a service that answers `404` or `500` is running. A refused connection, no response within 2 seconds, or a connection closed without a response counts as not running, which catches a service that accepts connections but hangs. Redirects are not followed, the system proxy is not used, the response body is not read, and all routes are probed in parallel. The running counts in the connect wizard use the same check.
 
 Health is checked every 5 seconds while the Routes view is visible or at least one route is enabled. When a route is enabled, the command bar shows a `Local n/total` chip that turns red if an enabled target is unreachable.
 
