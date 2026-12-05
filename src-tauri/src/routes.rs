@@ -2,9 +2,12 @@ use bh_core::Route;
 use bh_proxy::SharedRoutes;
 use serde::Serialize;
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 use std::time::Duration;
 
-const HEALTH_TIMEOUT: Duration = Duration::from_millis(500);
+const HEALTH_TIMEOUT: Duration = Duration::from_secs(2);
+
+static HEALTH_CLIENT: OnceLock<Option<reqwest::Client>> = OnceLock::new();
 
 #[derive(Debug, Clone)]
 pub struct LoadedFile {
@@ -166,13 +169,9 @@ pub async fn health(table: &SharedRoutes) -> BTreeMap<String, Health> {
 }
 
 pub async fn probe_all(routes: &[Route]) -> BTreeMap<String, Health> {
-    let targets: Vec<(String, String)> = routes
-        .iter()
-        .map(|r| (r.key.clone(), r.target.clone()))
-        .collect();
     let mut probes = tokio::task::JoinSet::new();
-    for (key, target) in targets {
-        probes.spawn(async move { (key, probe(&target).await) });
+    for route in routes.iter().cloned() {
+        probes.spawn(async move { (route.key.clone(), probe(&route).await) });
     }
     let mut report = BTreeMap::new();
     while let Some(done) = probes.join_next().await {
@@ -183,13 +182,39 @@ pub async fn probe_all(routes: &[Route]) -> BTreeMap<String, Health> {
     report
 }
 
-async fn probe(target: &str) -> Health {
-    let Some((host, port)) = bh_core::parse_target(target) else {
+fn health_url(route: &Route) -> String {
+    let path = match route.health.as_deref() {
+        Some(path) if path.starts_with('/') => path.to_string(),
+        Some(path) => format!("/{path}"),
+        None => "/".to_string(),
+    };
+    format!("{}{path}", route.target.trim_end_matches('/'))
+}
+
+fn health_client() -> Option<&'static reqwest::Client> {
+    HEALTH_CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .timeout(HEALTH_TIMEOUT)
+                .redirect(reqwest::redirect::Policy::none())
+                .no_proxy()
+                .pool_max_idle_per_host(0)
+                .build()
+                .ok()
+        })
+        .as_ref()
+}
+
+async fn probe(route: &Route) -> Health {
+    if bh_core::parse_target(&route.target).is_none() {
+        return Health::Down;
+    }
+    let Some(client) = health_client() else {
         return Health::Down;
     };
-    match tokio::time::timeout(HEALTH_TIMEOUT, tokio::net::TcpStream::connect((host, port))).await {
-        Ok(Ok(_)) => Health::Up,
-        _ => Health::Down,
+    match client.get(health_url(route)).send().await {
+        Ok(_) => Health::Up,
+        Err(_) => Health::Down,
     }
 }
 
@@ -197,6 +222,9 @@ async fn probe(target: &str) -> Health {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
+    use std::time::Instant;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("bh-routes-{name}-{}", std::process::id()));
@@ -361,20 +389,79 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    #[tokio::test]
-    async fn health_reports_whether_each_target_accepts_connections() {
-        let dir = scratch("health");
+    async fn answering(status: &'static str) -> (u16, Arc<Mutex<Vec<String>>>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let up = listener.local_addr().unwrap().port();
-        let down = std::net::TcpListener::bind("127.0.0.1:0")
+        let port = listener.local_addr().unwrap().port();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let seen = requests.clone();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut buffer = [0u8; 2048];
+                let n = stream.read(&mut buffer).await.unwrap_or(0);
+                seen.lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&buffer[..n]).into_owned());
+                let response =
+                    format!("HTTP/1.1 {status}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+                let _ = stream.write_all(response.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            }
+        });
+        (port, requests)
+    }
+
+    async fn hung() -> u16 {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let mut open = Vec::new();
+            while let Ok((stream, _)) = listener.accept().await {
+                open.push(stream);
+            }
+        });
+        port
+    }
+
+    async fn closing() -> u16 {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut buffer = [0u8; 2048];
+                let _ = stream.read(&mut buffer).await;
+                drop(stream);
+            }
+        });
+        port
+    }
+
+    fn closed_port() -> u16 {
+        std::net::TcpListener::bind("127.0.0.1:0")
             .unwrap()
             .local_addr()
             .unwrap()
-            .port();
+            .port()
+    }
+
+    #[tokio::test]
+    async fn health_reports_whether_each_target_answers_http() {
+        let dir = scratch("health");
+        let (ok, _) = answering("200 OK").await;
+        let (failing, _) = answering("500 Internal Server Error").await;
+        let (missing, _) = answering("404 Not Found").await;
         let a = write(
             &dir,
             "a.json",
-            &file("s", &[("orders", up), ("catalog", down)]),
+            &file(
+                "s",
+                &[
+                    ("orders", ok),
+                    ("catalog", closed_port()),
+                    ("billing", failing),
+                    ("users", missing),
+                    ("closing", closing().await),
+                ],
+            ),
         );
         let table = SharedRoutes::default();
         let mut catalog = None;
@@ -383,9 +470,85 @@ mod tests {
         let report = health(&table).await;
         assert_eq!(report.get(&format!("{a}::orders")), Some(&Health::Up));
         assert_eq!(report.get(&format!("{a}::catalog")), Some(&Health::Down));
+        assert_eq!(report.get(&format!("{a}::billing")), Some(&Health::Up));
+        assert_eq!(report.get(&format!("{a}::users")), Some(&Health::Up));
+        assert_eq!(report.get(&format!("{a}::closing")), Some(&Health::Down));
         assert_eq!(serde_json::to_string(&Health::Up).unwrap(), r#""up""#);
         assert_eq!(serde_json::to_string(&Health::Down).unwrap(), r#""down""#);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn a_target_that_accepts_but_never_answers_is_down_within_the_timeout() {
+        let port = hung().await;
+        let route = route("orders", &format!("http://127.0.0.1:{port}"), None);
+        let started = Instant::now();
+        let report = probe_all(std::slice::from_ref(&route)).await;
+        assert_eq!(report.get("orders"), Some(&Health::Down));
+        let elapsed = started.elapsed();
+        assert!(elapsed >= Duration::from_millis(1900), "{elapsed:?}");
+        assert!(elapsed < Duration::from_secs(4), "{elapsed:?}");
+    }
+
+    #[tokio::test]
+    async fn probes_the_health_path_or_the_root() {
+        let (port, requests) = answering("200 OK").await;
+        let target = format!("http://127.0.0.1:{port}");
+        let routes = [
+            route("with", &target, Some("/health")),
+            route("without", &target, None),
+        ];
+        let report = probe_all(&routes).await;
+        assert_eq!(report.get("with"), Some(&Health::Up));
+        assert_eq!(report.get("without"), Some(&Health::Up));
+        let mut lines: Vec<String> = requests
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|r| r.lines().next().unwrap_or_default().to_string())
+            .collect();
+        lines.sort();
+        assert_eq!(lines, ["GET / HTTP/1.1", "GET /health HTTP/1.1"]);
+    }
+
+    #[tokio::test]
+    async fn probes_run_in_parallel() {
+        let routes: Vec<Route> = hung_routes(4).await;
+        let started = Instant::now();
+        let report = probe_all(&routes).await;
+        assert!(report.values().all(|h| *h == Health::Down));
+        assert!(
+            started.elapsed() < Duration::from_secs(4),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    async fn hung_routes(count: usize) -> Vec<Route> {
+        let mut routes = Vec::new();
+        for i in 0..count {
+            let port = hung().await;
+            routes.push(route(
+                &format!("r{i}"),
+                &format!("http://127.0.0.1:{port}"),
+                None,
+            ));
+        }
+        routes
+    }
+
+    fn route(key: &str, target: &str, health: Option<&str>) -> Route {
+        Route {
+            key: key.into(),
+            id: key.into(),
+            matcher: bh_core::RouteMatch {
+                path_prefix: "/".into(),
+                host: None,
+            },
+            target: target.into(),
+            strip_prefix: true,
+            health: health.map(Into::into),
+        }
     }
 
     #[tokio::test]

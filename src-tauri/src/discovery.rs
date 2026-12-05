@@ -288,9 +288,21 @@ mod tests {
     #[tokio::test]
     async fn discovers_files_with_their_route_and_running_counts() {
         let dir = scratch("counts");
-        let up = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let up_port = up.local_addr().unwrap().port();
-        let good = route_file(&dir, "dev.json", &[up_port, closed_port()]);
+        let answering = serve(http("503 Service Unavailable", "", "")).await;
+        let answering_port = answering
+            .address
+            .rsplit(':')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let hung = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let hung_port = hung.local_addr().unwrap().port();
+        let good = route_file(
+            &dir,
+            "dev.json",
+            &[answering_port, hung_port, closed_port()],
+        );
         let invalid = dir.join("invalid.json").display().to_string();
         std::fs::write(&invalid, r#"{"version":2}"#).unwrap();
         let missing = dir.join("missing.json").display().to_string();
@@ -312,7 +324,7 @@ mod tests {
                 label: "Dev".into(),
                 path: good,
                 hint: Some("make dev".into()),
-                routes: 2,
+                routes: 3,
                 up: 1,
                 error: None,
             }
