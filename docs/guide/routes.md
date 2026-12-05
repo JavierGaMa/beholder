@@ -96,7 +96,7 @@ A local stack tells Beholder which route files it has by answering `GET <base>/.
 | `files[].id` | yes | Unique inside the document |
 | `files[].label` | yes | Name of the environment |
 | `files[].path` | yes | Absolute path of a route file on this machine, ending in `.json` |
-| `files[].hint` | no | Command that starts the environment, shown when none of its services are running |
+| `files[].hint` | no | How to start the environment, shown when none of its services are running. A hint that starts with `make `, `npm `, `docker ` or `./` is shown as a command; any other hint is shown as plain text |
 
 ### Discovery safety
 

@@ -88,11 +88,33 @@ describe("ConnectWizard", () => {
     );
   });
 
+  it("formats every command hint as code", () => {
+    for (const hint of ["make staging", "npm run stack", "docker compose up -d", "./start.sh qa"]) {
+      const data = { ...discovery, files: [{ ...discovery.files[1], hint }] };
+      const html = render(found("staging", data));
+      expect(html).toContain(`<code class="break-all font-mono text-txt">${hint}</code>`);
+      expect(html.replace(/<[^>]+>/g, "")).toContain(
+        `Start them with ${hint}, or connect now and start them later.`,
+      );
+    }
+  });
+
+  it("shows a text hint as its own sentence", () => {
+    const hint = "Apply the environment qa-mx in Cockpit";
+    const data = { ...discovery, files: [{ ...discovery.files[1], hint }] };
+    const html = render(found("staging", data));
+    expect(html).toContain("No Staging services are running.");
+    expect(html).toContain(`<p class="text-muted">${hint}</p>`);
+    expect(html).not.toContain("<code");
+    expect(html).not.toContain("Start them with");
+  });
+
   it("omits the start sentence without a hint", () => {
     const data = { ...discovery, files: [{ ...discovery.files[1], hint: null }] };
     const html = render(found("staging", data));
     expect(html).toContain("No Staging services are running.");
     expect(html).not.toContain("Start them with");
+    expect(html).not.toContain('<p class="text-muted">');
   });
 
   it("disables Connect without a usable environment", () => {
