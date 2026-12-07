@@ -13,6 +13,7 @@ Non-invasive network traffic inspector for React Native apps on Android emulator
 - **HTTPS and WebSocket inspection** — bodies, headers, timing, JSON tree with click-to-copy paths, inline image previews
 - **Zero changes to your app** — certificate and proxy are applied when a capture starts and reverted when it stops ([how it works](https://JavierGaMa.github.io/beholder/guide/capture))
 - **Local routes** — connect a local stack or a route file from the app and send selected path prefixes to your machine without touching the app ([local routes](https://JavierGaMa.github.io/beholder/guide/routes))
+- **Screen map** — screens, transitions and the endpoints each screen calls, built from your screen view analytics and optionally your React Native source ([screen map](https://JavierGaMa.github.io/beholder/guide/screen-map))
 - **Metrics** — downloaded/uploaded wire bytes per session and per domain, p50/p95 latency, slowest requests, media and download breakdowns, saved snapshots to compare runs
 - **SQL console** — pull any app database from the emulator and query it read-only with schema-aware autocomplete
 - **Agent bridge + MCP** — a local read-only API and an MCP server so coding agents can inspect traffic, metrics, and query databases without leaving the terminal
@@ -43,7 +44,7 @@ Updates arrive via `brew upgrade --cask beholder` — or the in-app updater.
 
 With the agent bridge enabled, Beholder serves a token-protected local API and ships a
 `beholder-mcp` binary that any MCP client can spawn. Tools cover requests, console logs,
-traffic metrics, saved metric snapshots, and read-only SQL over pulled device databases.
+traffic metrics, saved metric snapshots, the screen map, and read-only SQL over pulled device databases.
 See the [agent bridge docs](https://JavierGaMa.github.io/beholder/) for setup.
 
 ## Requirements
