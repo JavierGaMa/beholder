@@ -22,9 +22,9 @@ const map: ScreenMap = {
   transitions: [{ from: "HOME", to: "SETTINGS", count: 0, declared: true }],
 };
 
-function render(data: ScreenMap): string {
+function render(data: ScreenMap, projectError: string | null = null): string {
   const client = new QueryClient();
-  client.setQueryData(screenmapQueryKey, data);
+  client.setQueryData(screenmapQueryKey, { map: data, projectError });
   return renderToStaticMarkup(
     <QueryClientProvider client={client}>
       <ScreenMapView />
@@ -49,6 +49,12 @@ describe("ScreenMapView", () => {
     const html = render({ ...map, screens: [], transitions: [] });
     expect(html).toContain("No screens yet");
     expect(html).toMatch(/<button[^>]*disabled=""[^>]*>(?:(?!<\/button>).)*Save map/);
+  });
+
+  it("shows why the project folder could not be read", () => {
+    expect(render(map, "project must be an absolute folder path: x")).toContain(
+      "project must be an absolute folder path: x",
+    );
   });
 
   it("lists the calls of a screen", () => {

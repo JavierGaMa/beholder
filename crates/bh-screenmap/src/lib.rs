@@ -1,3 +1,5 @@
+pub mod source;
+
 use bh_core::types::HttpExchange;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

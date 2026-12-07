@@ -118,7 +118,8 @@ export function ScreenMapView() {
   const query = useScreenMap();
   const [selected, setSelected] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const map = query.data;
+  const map = query.data?.map;
+  const projectError = query.data?.projectError;
   const screens = map?.screens ?? [];
   const current = screens.find((s) => s.name === selected);
   const unvisited = screens.filter((s) => s.visits === 0).length;
@@ -151,6 +152,7 @@ export function ScreenMapView() {
         </Button>
       </div>
       {query.error != null && <ErrorBox message={qError(query.error) ?? ""} className="m-2" />}
+      {projectError != null && <ErrorBox message={projectError} className="m-2" />}
       {map == null || screens.length === 0 ? (
         <EmptyState
           icon={<Waypoints size={18} />}

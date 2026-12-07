@@ -167,8 +167,24 @@ fn now_ms() -> u64 {
 
 type ScreenmapOptions = Box<dyn Fn() -> bh_screenmap::Options + Send + Sync>;
 
+const SOURCE_TTL: std::time::Duration = std::time::Duration::from_secs(10);
+
+struct SourceRead {
+    project: String,
+    at: std::time::Instant,
+    result: Result<bh_screenmap::ScreenMap, String>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScreenMapStatus {
+    pub map: bh_screenmap::ScreenMap,
+    pub project_error: Option<String>,
+}
+
 pub struct AgentStore {
     screenmap_options: Mutex<ScreenmapOptions>,
+    screenmap_source: Mutex<Option<SourceRead>>,
     pub limits: AgentLimits,
     focus: Mutex<Focus>,
     exchanges: Mutex<VecDeque<HttpExchange>>,
@@ -185,6 +201,7 @@ impl AgentStore {
     pub fn new(limits: AgentLimits) -> Self {
         AgentStore {
             screenmap_options: Mutex::new(Box::new(bh_screenmap::Options::default)),
+            screenmap_source: Mutex::new(None),
             limits,
             focus: Mutex::new(Focus::default()),
             exchanges: Mutex::new(VecDeque::new()),
@@ -206,12 +223,39 @@ impl AgentStore {
     }
 
     pub fn screenmap(&self) -> bh_screenmap::ScreenMap {
+        self.screenmap_status().map
+    }
+
+    pub fn screenmap_status(&self) -> ScreenMapStatus {
         let mut options = (self.screenmap_options.lock().unwrap())();
         if options.app.is_empty() {
             options.app = self.focus_app().unwrap_or_default();
         }
+        let declared = options.project.as_deref().filter(|p| !p.is_empty()).map(|p| self.declared(p));
         let exchanges = self.exchanges.lock().unwrap();
-        bh_screenmap::build(exchanges.iter(), &options, now_ms())
+        let observed = bh_screenmap::build(exchanges.iter(), &options, now_ms());
+        match declared {
+            Some(Ok(declared)) => ScreenMapStatus {
+                map: bh_screenmap::merge(declared, observed),
+                project_error: None,
+            },
+            Some(Err(error)) => ScreenMapStatus { map: observed, project_error: Some(error) },
+            None => ScreenMapStatus { map: observed, project_error: None },
+        }
+    }
+
+    fn declared(&self, project: &str) -> Result<bh_screenmap::ScreenMap, String> {
+        let mut cache = self.screenmap_source.lock().unwrap();
+        if let Some(read) = cache.as_ref().filter(|r| r.project == project && r.at.elapsed() < SOURCE_TTL) {
+            return read.result.clone();
+        }
+        let result = bh_screenmap::source::read_project(std::path::Path::new(project));
+        *cache = Some(SourceRead {
+            project: project.to_string(),
+            at: std::time::Instant::now(),
+            result: result.clone(),
+        });
+        result
     }
 
     pub fn agent_conn_open(&self) {
@@ -591,6 +635,40 @@ mod tests {
             timing: bh_core::types::Timing { ttfb_ms: Some(10), download_ms: Some(5), total_ms: Some(50) },
             protocol: "http/1.1".into(),
         }
+    }
+
+    #[test]
+    fn screenmap_adds_the_screens_declared_in_the_project() {
+        let root = std::env::temp_dir().join(format!("bh-agent-project-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("Nav.tsx"), "export const N = () => <S.Screen name=\"Declared\" />;").unwrap();
+        let s = AgentStore::new(AgentLimits::default());
+        let project = root.display().to_string();
+        s.set_screenmap_options(move || bh_screenmap::Options {
+            project: Some(project.clone()),
+            ..Default::default()
+        });
+        let status = s.screenmap_status();
+        assert_eq!(status.project_error, None);
+        assert_eq!(status.map.screens[0].name, "Declared");
+        assert_eq!(status.map.screens[0].navigator.as_deref(), Some("Nav"));
+        assert!(status.map.generated_at > 0);
+        assert_eq!(s.screenmap().screens.len(), 1);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn screenmap_reports_an_unreadable_project_and_keeps_the_traffic_map() {
+        let s = AgentStore::new(AgentLimits::default());
+        s.set_screenmap_options(|| bh_screenmap::Options {
+            project: Some("/definitely/not/here".into()),
+            ..Default::default()
+        });
+        let status = s.screenmap_status();
+        assert!(status.project_error.unwrap().contains("/definitely/not/here"));
+        assert!(status.map.screens.is_empty());
+        let json = serde_json::to_value(s.screenmap_status()).unwrap();
+        assert!(json["projectError"].is_string());
     }
 
     #[test]

@@ -26,3 +26,8 @@ export interface ScreenMap {
   screens: Screen[];
   transitions: Transition[];
 }
+
+export interface ScreenMapStatus {
+  map: ScreenMap;
+  projectError: string | null;
+}

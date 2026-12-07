@@ -1735,8 +1735,11 @@ pub async fn agent_mcp_config() -> Result<String, String> {
 #[tauri::command]
 pub async fn screenmap_current(
     agent: State<'_, crate::state::AgentState>,
-) -> Result<bh_screenmap::ScreenMap, String> {
-    Ok(agent.store.screenmap())
+) -> Result<bh_agent::ScreenMapStatus, String> {
+    let store = agent.store.clone();
+    tauri::async_runtime::spawn_blocking(move || store.screenmap_status())
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1744,9 +1747,14 @@ pub async fn screenmap_save(
     agent: State<'_, crate::state::AgentState>,
     path: String,
 ) -> Result<String, String> {
-    bh_screenmap::save(std::path::Path::new(&path), agent.store.screenmap())
-        .map(|saved| saved.path.display().to_string())
-        .map_err(|e| e.to_string())
+    let store = agent.store.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        bh_screenmap::save(std::path::Path::new(&path), store.screenmap())
+            .map(|saved| saved.path.display().to_string())
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

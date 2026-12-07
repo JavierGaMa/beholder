@@ -162,6 +162,11 @@ async fn handle(mut stream: TcpStream, store: Arc<AgentStore>, token: String) ->
     let body_text = String::from_utf8_lossy(&body_bytes).into_owned();
     let (status, body) = if !auth_ok {
         (401, json!({ "error": "unauthorized" }))
+    } else if method == "GET" && target.split('?').next() == Some("/screenmap") {
+        let store = store.clone();
+        tokio::task::spawn_blocking(move || route(&store, &target))
+            .await
+            .unwrap_or_else(|_| (500, json!({ "error": "internal" })))
     } else if method == "GET" {
         route(&store, &target)
     } else if method == "POST" {
