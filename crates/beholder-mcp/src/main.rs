@@ -100,6 +100,11 @@ fn tools_descriptor() -> Value {
                     },
                     "required": ["serial", "pkg", "db", "sql"]
                 }
+            },
+            {
+                "name": "beholder_screenmap",
+                "description": "Screen map of the current capture: screens, the calls each one makes (method, normalized path, statuses) and the transitions between them. No bodies, hosts or query strings.",
+                "inputSchema": { "type": "object", "properties": {} }
             }
         ]
     })
@@ -175,6 +180,7 @@ async fn tool_call(name: &str, args: &Value) -> Result<String, String> {
         "beholder_to_curl" => api_get(&format!("/curl?id={id}")).await.map(|v| v.to_string()),
         "beholder_locate" => locate(id).await.map(|v| v.to_string()),
         "beholder_metrics" => api_get("/metrics").await.map(|v| v.to_string()),
+        "beholder_screenmap" => api_get("/screenmap").await.map(|v| v.to_string()),
         "beholder_snapshots" => api_get("/snapshots").await.map(|v| v.to_string()),
         "beholder_snapshot" => {
             let sid = args.get("id").and_then(Value::as_str).unwrap_or("");
@@ -381,10 +387,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tools_list_has_six_tools() {
+    async fn tools_list_has_eleven_tools() {
         let res = handle_message("tools/list", None).await.unwrap();
         let tools = res["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 10);
+        assert_eq!(tools.len(), 11);
         let names: Vec<&str> = tools
             .iter()
             .filter_map(|t| t.get("name").and_then(Value::as_str))
@@ -400,6 +406,7 @@ mod tests {
             "beholder_snapshots",
             "beholder_snapshot",
             "beholder_db_query",
+            "beholder_screenmap",
         ] {
             assert!(names.contains(&expected), "missing tool: {expected}");
         }

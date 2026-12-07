@@ -165,7 +165,10 @@ fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
+type ScreenmapOptions = Box<dyn Fn() -> bh_screenmap::Options + Send + Sync>;
+
 pub struct AgentStore {
+    screenmap_options: Mutex<ScreenmapOptions>,
     pub limits: AgentLimits,
     focus: Mutex<Focus>,
     exchanges: Mutex<VecDeque<HttpExchange>>,
@@ -181,6 +184,7 @@ pub struct AgentStore {
 impl AgentStore {
     pub fn new(limits: AgentLimits) -> Self {
         AgentStore {
+            screenmap_options: Mutex::new(Box::new(bh_screenmap::Options::default)),
             limits,
             focus: Mutex::new(Focus::default()),
             exchanges: Mutex::new(VecDeque::new()),
@@ -192,6 +196,22 @@ impl AgentStore {
             databases: Mutex::new(Vec::new()),
             connections: Mutex::new(AgentConnections::default()),
         }
+    }
+
+    pub fn set_screenmap_options(
+        &self,
+        options: impl Fn() -> bh_screenmap::Options + Send + Sync + 'static,
+    ) {
+        *self.screenmap_options.lock().unwrap() = Box::new(options);
+    }
+
+    pub fn screenmap(&self) -> bh_screenmap::ScreenMap {
+        let mut options = (self.screenmap_options.lock().unwrap())();
+        if options.app.is_empty() {
+            options.app = self.focus_app().unwrap_or_default();
+        }
+        let exchanges = self.exchanges.lock().unwrap();
+        bh_screenmap::build(exchanges.iter(), &options, now_ms())
     }
 
     pub fn agent_conn_open(&self) {

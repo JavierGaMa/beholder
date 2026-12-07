@@ -31,10 +31,13 @@ impl Default for SignalRule {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Options {
     pub app: String,
+    pub project: Option<String>,
     pub hosts: Vec<String>,
+    #[serde(flatten)]
     pub rule: SignalRule,
 }
 

@@ -244,6 +244,7 @@ fn route(store: &AgentStore, target: &str) -> (u16, Value) {
     match path {
         "/focus" => (200, store.focus()),
         "/metrics" => (200, store.metrics_json()),
+        "/screenmap" => (200, serde_json::to_value(store.screenmap()).unwrap_or(Value::Null)),
         "/snapshots" => (200, store.snapshots_json()),
         p if p.starts_with("/snapshots/") => {
             let id = p.trim_start_matches("/snapshots/");
@@ -607,5 +608,51 @@ mod tests {
         assert_eq!(status, 200);
         second.shutdown().await;
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn screenmap_route_maps_the_captured_traffic() {
+        let store = std::sync::Arc::new(AgentStore::new(AgentLimits::default()));
+        store.set_focus_app(Some("com.focus.app".into()));
+        let body = r#"{"events":[{"event_type":"screen_viewed","event_properties":{"title":"HOME"},"time":1}]}"#;
+        let request = |path: &str, host: &str, at: f64, body: Option<&str>| HttpRequest {
+            method: "GET".into(),
+            url: format!("https://{host}{path}"),
+            host: host.into(),
+            path: path.into(),
+            headers: vec![],
+            body: body.map(|b| bh_core::types::BodyCapture::from_bytes(b.as_bytes(), None, 4096)),
+            started_at: at,
+            routed: None,
+        };
+        for (id, request) in [
+            request("/2/httpapi", "api2.amplitude.com", 1.0, Some(body)),
+            request("/v1/items/42", "a.dev", 2.0, None),
+            request("/v1/other", "b.dev", 3.0, None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            store.ingest_traffic(&TrafficEvent::ExchangeStarted { id: id as u64, request });
+        }
+        let server = serve_with(store.clone(), "127.0.0.1:0", "tok", None).await.unwrap();
+        let (status, map) = get(server.port, "tok", "/screenmap").await;
+        assert_eq!(status, 200);
+        assert_eq!(map["version"], 1);
+        assert_eq!(map["app"], "com.focus.app");
+        assert!(map["generatedAt"].as_u64().unwrap() > 0);
+        assert_eq!(map["screens"][0]["name"], "HOME");
+        assert_eq!(map["screens"][0]["calls"].as_array().unwrap().len(), 2);
+
+        store.set_screenmap_options(|| bh_screenmap::Options {
+            app: "com.configured".into(),
+            hosts: vec!["a.dev".into()],
+            ..Default::default()
+        });
+        let (_, map) = get(server.port, "tok", "/screenmap").await;
+        assert_eq!(map["app"], "com.configured");
+        assert_eq!(map["screens"][0]["calls"][0]["path"], "/v1/items/{id}");
+        assert_eq!(map["screens"][0]["calls"].as_array().unwrap().len(), 1);
+        server.shutdown().await;
     }
 }

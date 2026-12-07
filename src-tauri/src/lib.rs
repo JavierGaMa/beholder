@@ -35,6 +35,11 @@ pub fn run() {
                 console_lines: agent_cfg.console_lines,
                 max_body_chars: agent_cfg.max_body_chars,
             }));
+            if let Ok(dir) = app.path().app_local_data_dir() {
+                agent_store.set_screenmap_options(move || {
+                    config::load(&dir).map(|c| c.screenmap).unwrap_or_default()
+                });
+            }
             let agent_token = bh_agent::generate_token();
             let mut agent_server = None;
             if agent_cfg.enabled {
