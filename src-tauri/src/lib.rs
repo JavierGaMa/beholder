@@ -154,6 +154,8 @@ pub fn run() {
             commands::connect_route_file,
             commands::remove_route_file,
             commands::format_curl,
+            commands::screenmap_current,
+            commands::screenmap_save,
             commands::export_har,
             commands::export_postman,
             commands::export_bruno_folder,

@@ -11,6 +11,7 @@ import {
   Settings,
   SquareTerminal,
   Waves,
+  Waypoints,
   X,
 } from "lucide-react";
 import { useTraffic, type MetroStatus, type View } from "./store/traffic";
@@ -40,6 +41,7 @@ import {
 } from "./features/settings/agentBridge";
 import { rememberActiveSection } from "./features/settings/sections";
 import { ConsoleView } from "./features/console/ConsoleView";
+import { ScreenMapView } from "./features/screenmap/ScreenMapView";
 import { OnboardingPanel } from "./features/emulators/OnboardingPanel";
 import { SetupView } from "./features/setup/SetupView";
 import { DeviceWizard } from "./features/devices/DeviceWizard";
@@ -74,6 +76,10 @@ const NAV_GROUPS: { label: string; items: { id: View; label: string; icon: typeo
       { id: "database", label: "Databases", icon: Database },
       { id: "console", label: "Console", icon: SquareTerminal },
     ],
+  },
+  {
+    label: "App",
+    items: [{ id: "screenmap", label: "Screen map", icon: Waypoints }],
   },
 ];
 
@@ -356,6 +362,7 @@ export default function App() {
             {activeView === "apks" && <ApksView />}
             {activeView === "database" && <DatabasesView />}
             {activeView === "console" && <ConsoleView />}
+            {activeView === "screenmap" && <ScreenMapView />}
           </div>
 
           {settingsOpen && (
