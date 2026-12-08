@@ -217,3 +217,174 @@ async fn blocked_host_is_refused_without_reaching_upstream() {
     handle.stop().await;
     assert!(sink.events.lock().unwrap().is_empty());
 }
+
+async fn start_with_stats(
+    rules: bh_proxy::SharedHostRules,
+    stats: Arc<bh_proxy::HostStats>,
+) -> (bh_proxy::ProxyHandle, Arc<bh_core::RecordingSink>) {
+    let ca = bh_ca::generate_ca().unwrap();
+    let sink = Arc::new(bh_core::RecordingSink::default());
+    let handle = bh_proxy::start_mitm_with_stats(
+        0,
+        &ca,
+        2_000_000,
+        sink.clone(),
+        bh_proxy::MetroBypass {
+            port: 8081,
+            enabled: false,
+        },
+        rules,
+        stats,
+        Default::default(),
+    )
+    .await
+    .unwrap();
+    (handle, sink)
+}
+
+async fn relayed_real_certificate(proxy_port: u16) -> bool {
+    let (server_port, cert_der, server) = spawn_localhost_tls_server().await;
+    let tunnel = connect_tunnel(proxy_port, "localhost", server_port).await;
+    let result = client_trusting_only(&cert_der)
+        .connect(ServerName::try_from("localhost").unwrap(), tunnel)
+        .await;
+    match result {
+        Ok(mut tls) => {
+            tls.shutdown().await.unwrap();
+            server.await.unwrap();
+            true
+        }
+        Err(_) => {
+            server.abort();
+            false
+        }
+    }
+}
+
+async fn connect_status(proxy_port: u16, host: &str, port: u16) -> String {
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", proxy_port))
+        .await
+        .unwrap();
+    let req = format!("CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\n\r\n");
+    stream.write_all(req.as_bytes()).await.unwrap();
+    let mut buf = vec![0u8; 1024];
+    let n = stream.read(&mut buf).await.unwrap();
+    String::from_utf8_lossy(&buf[..n]).into_owned()
+}
+
+#[tokio::test]
+async fn enabled_skip_rule_relays_the_host_and_counts_the_hit() {
+    let rules = bh_proxy::SharedHostRules::default();
+    rules.write().unwrap().skip = vec!["LOCALHOST".to_string()];
+    let stats = Arc::new(bh_proxy::HostStats::default());
+    let (handle, sink) = start_with_stats(rules, stats.clone()).await;
+
+    assert!(relayed_real_certificate(handle.port).await);
+    assert_eq!(stats.hits("localhost"), 1);
+
+    handle.stop().await;
+    assert!(sink.events.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn host_without_an_enabled_rule_is_captured_and_not_counted() {
+    let rules = bh_proxy::SharedHostRules::default();
+    let stats = Arc::new(bh_proxy::HostStats::default());
+    let (handle, _sink) = start_with_stats(rules, stats.clone()).await;
+
+    assert!(!relayed_real_certificate(handle.port).await);
+    assert_eq!(stats.hits("localhost"), 0);
+
+    handle.stop().await;
+}
+
+#[tokio::test]
+async fn skip_rule_removed_while_running_captures_the_next_tunnel() {
+    let rules = bh_proxy::SharedHostRules::default();
+    rules.write().unwrap().skip = vec!["localhost".to_string()];
+    let (handle, _sink) = start_with_stats(rules.clone(), Default::default()).await;
+
+    assert!(relayed_real_certificate(handle.port).await);
+    rules.write().unwrap().skip.clear();
+    assert!(!relayed_real_certificate(handle.port).await);
+
+    handle.stop().await;
+}
+
+#[tokio::test]
+async fn tls_bypass_only_host_is_relayed_but_not_counted() {
+    let rules = bh_proxy::SharedHostRules::default();
+    rules.write().unwrap().bypass = vec!["localhost".to_string()];
+    let stats = Arc::new(bh_proxy::HostStats::default());
+    let (handle, _sink) = start_with_stats(rules, stats.clone()).await;
+
+    assert!(relayed_real_certificate(handle.port).await);
+    assert_eq!(stats.hits("localhost"), 0);
+
+    handle.stop().await;
+}
+
+#[tokio::test]
+async fn block_rule_returns_403_counts_hits_and_beats_skip() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server_port = listener.local_addr().unwrap().port();
+    let rules = bh_proxy::SharedHostRules::default();
+    {
+        let mut guard = rules.write().unwrap();
+        guard.skip = vec!["localhost".to_string()];
+        guard.block = vec!["localhost".to_string()];
+    }
+    let stats = Arc::new(bh_proxy::HostStats::default());
+    let (handle, _sink) = start_with_stats(rules.clone(), stats.clone()).await;
+
+    let first = connect_status(handle.port, "localhost", server_port).await;
+    let second = connect_status(handle.port, "localhost", server_port).await;
+    assert!(first.starts_with("HTTP/1.1 403"), "got: {first}");
+    assert!(second.starts_with("HTTP/1.1 403"), "got: {second}");
+    assert_eq!(stats.hits("localhost"), 2);
+
+    let reached = tokio::time::timeout(Duration::from_millis(200), listener.accept()).await;
+    assert!(reached.is_err(), "blocked host must not be dialed");
+
+    rules.write().unwrap().block.clear();
+    assert!(relayed_real_certificate(handle.port).await);
+    assert_eq!(stats.hits("localhost"), 3);
+
+    handle.stop().await;
+}
+
+#[tokio::test]
+async fn counters_start_from_zero_after_reset() {
+    let rules = bh_proxy::SharedHostRules::default();
+    rules.write().unwrap().skip = vec!["localhost".to_string()];
+    let stats = Arc::new(bh_proxy::HostStats::default());
+    let (handle, _sink) = start_with_stats(rules, stats.clone()).await;
+
+    assert!(relayed_real_certificate(handle.port).await);
+    assert_eq!(stats.hits("localhost"), 1);
+    stats.reset();
+    assert_eq!(stats.hits("localhost"), 0);
+
+    handle.stop().await;
+}
+
+#[tokio::test]
+async fn host_whose_tunnels_never_complete_is_reported_after_the_age() {
+    let rules = bh_proxy::SharedHostRules::default();
+    let stats = Arc::new(bh_proxy::HostStats::with_failing_age(Duration::from_millis(300)));
+    let (handle, _sink) = start_with_stats(rules.clone(), stats.clone()).await;
+
+    for _ in 0..2 {
+        assert!(!relayed_real_certificate(handle.port).await);
+    }
+    let current = rules.read().unwrap().clone();
+    assert!(stats.suspected_cert_rejections(&current).is_empty());
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(stats.suspected_cert_rejections(&current), vec!["localhost"]);
+
+    rules.write().unwrap().skip = vec!["localhost".to_string()];
+    let current = rules.read().unwrap().clone();
+    assert!(stats.suspected_cert_rejections(&current).is_empty());
+
+    handle.stop().await;
+}

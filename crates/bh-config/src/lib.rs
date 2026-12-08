@@ -150,7 +150,63 @@ pub struct ProxyConfig {
     #[serde(default = "default_tls_bypass_hosts")]
     pub tls_bypass_hosts: Vec<String>,
     #[serde(default)]
-    pub block_hosts: Vec<String>,
+    pub rules: Vec<HostRule>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum HostAction {
+    Skip,
+    Block,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HostRule {
+    pub host: String,
+    pub action: HostAction,
+    #[serde(default = "default_rule_enabled")]
+    pub enabled: bool,
+}
+
+fn default_rule_enabled() -> bool {
+    true
+}
+
+const INVALID_HOST_HINT: &str = "enter a host like api.example.com or *.example.com";
+
+pub fn normalize_host(raw: &str) -> Result<String, String> {
+    let host = raw.trim().to_ascii_lowercase();
+    let invalid = || format!("invalid host \"{}\": {INVALID_HOST_HINT}", raw.trim());
+    let name = host.strip_prefix("*.").unwrap_or(&host);
+    if name.is_empty() {
+        return Err(invalid());
+    }
+    let valid_label = |label: &str| {
+        !label.is_empty()
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    };
+    if !name.split('.').all(valid_label) {
+        return Err(invalid());
+    }
+    Ok(host)
+}
+
+pub fn validate_rules(rules: Vec<HostRule>) -> Result<Vec<HostRule>, String> {
+    let mut seen = std::collections::HashSet::new();
+    rules
+        .into_iter()
+        .map(|rule| {
+            let host = normalize_host(&rule.host)?;
+            if !seen.insert(host.clone()) {
+                return Err(format!("duplicate rule for host \"{host}\""));
+            }
+            Ok(HostRule { host, ..rule })
+        })
+        .collect()
 }
 
 fn default_tls_bypass_hosts() -> Vec<String> {
@@ -165,7 +221,7 @@ impl Default for ProxyConfig {
     fn default() -> Self {
         ProxyConfig {
             tls_bypass_hosts: default_tls_bypass_hosts(),
-            block_hosts: Vec::new(),
+            rules: Vec::new(),
         }
     }
 }
@@ -284,7 +340,7 @@ const TEMPLATE_HEADER: &str = "# Beholder UI configuration\n# Edit and save - ch
 
 const METRO_CAPTURE_DOC: &str = "# capture = true also records Metro traffic to loopback on the metro port;\n# false (default) relays it as a pass-through without recording\n";
 
-const PROXY_TLS_BYPASS_DOC: &str = "# tls_bypass_hosts = CONNECT tunnels to these hosts are relayed without TLS\n# interception so Android network validation probes see the real certificates;\n# set to an empty list to intercept everything\n# block_hosts = requests to these hosts are refused with 403 and never leave\n# the machine; both lists accept exact hosts and \"*.example.com\" wildcards\n# and apply live to new connections while a capture is running\n";
+const PROXY_TLS_BYPASS_DOC: &str = "# tls_bypass_hosts = CONNECT tunnels to these hosts are relayed without TLS\n# interception so Android network validation probes see the real certificates;\n# set to an empty list to intercept everything\n# [[proxy.rules]] = per-host rules, one block per host with host, action and\n# enabled; action \"skip\" relays the host without TLS interception and without\n# recording, action \"block\" refuses it with 403 and never dials it, and block\n# wins over skip; a disabled rule has no effect; hosts are exact or\n# \"*.example.com\" (subdomains only), compared case-insensitively; rules and\n# tls_bypass_hosts apply live to new connections while a capture is running\n";
 
 const ROUTES_DOC: &str = "# files = absolute paths of route files that redirect matching requests to\n# local services; every route starts disabled and is toggled in the Routes view\n";
 
@@ -418,6 +474,10 @@ fn merge(
             }
             continue;
         }
+        if let Some(tables) = array_of_tables(key, value)? {
+            target.insert(key, tables);
+            continue;
+        }
         let mut replacement = value
             .to_string()
             .parse::<Value>()
@@ -433,6 +493,22 @@ fn merge(
         }
     }
     Ok(())
+}
+
+fn array_of_tables(key: &str, value: &toml::Value) -> Result<Option<Item>, ConfigError> {
+    let toml::Value::Array(items) = value else {
+        return Ok(None);
+    };
+    if items.is_empty() || !items.iter().all(toml::Value::is_table) {
+        return Ok(None);
+    }
+    let mut single = toml::Table::new();
+    single.insert(key.to_string(), value.clone());
+    let text = toml::to_string(&single).map_err(|e| ConfigError::Parse(e.to_string()))?;
+    let document = text
+        .parse::<DocumentMut>()
+        .map_err(|e| ConfigError::Parse(e.to_string()))?;
+    Ok(document.get(key).filter(|item| item.is_array_of_tables()).cloned())
 }
 
 fn replace_file(path: &Path, body: &str) -> std::io::Result<()> {
@@ -772,18 +848,177 @@ mod tests {
     }
 
     #[test]
-    fn block_hosts_default_empty_and_roundtrip() {
-        let dir = std::env::temp_dir().join(format!("bh-cfg-block-{}", std::process::id()));
+    fn host_rules_default_empty() {
+        assert!(UiConfig::default().proxy.rules.is_empty());
+    }
+
+    #[test]
+    fn host_rules_roundtrip_in_config_order() {
+        let dir = std::env::temp_dir().join(format!("bh-cfg-rules-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let mut config = UiConfig::default();
-        assert!(config.proxy.block_hosts.is_empty());
-        config.proxy.block_hosts = vec!["*.cockpit.example.com".into()];
+        config.proxy.rules = vec![
+            HostRule {
+                host: "*.b2clogin.com".into(),
+                action: HostAction::Skip,
+                enabled: true,
+            },
+            HostRule {
+                host: "telemetry.example.com".into(),
+                action: HostAction::Block,
+                enabled: false,
+            },
+        ];
         write_config(&dir, &config).unwrap();
         let loaded = load(&dir).unwrap();
-        assert_eq!(loaded.proxy.block_hosts, vec!["*.cockpit.example.com"]);
+        assert_eq!(loaded.proxy.rules, config.proxy.rules);
         let raw = std::fs::read_to_string(config_path(&dir)).unwrap();
-        assert!(raw.contains("# block_hosts = requests to these hosts are refused"));
+        assert!(raw.contains("[[proxy.rules]]"));
+        assert!(raw.contains("# [[proxy.rules]] = per-host rules"));
+        assert!(!raw.contains("block_hosts"));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn host_rule_enabled_defaults_to_true() {
+        let dir = std::env::temp_dir().join(format!("bh-cfg-rules-def-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            config_path(&dir),
+            "[[proxy.rules]]\nhost = \"a.example.com\"\naction = \"block\"\n",
+        )
+        .unwrap();
+        let loaded = load(&dir).unwrap();
+        assert_eq!(loaded.proxy.rules.len(), 1);
+        assert!(loaded.proxy.rules[0].enabled);
+        assert_eq!(loaded.proxy.rules[0].action, HostAction::Block);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn invalid_host_rule_action_is_a_parse_error() {
+        let dir = std::env::temp_dir().join(format!("bh-cfg-rules-bad-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            config_path(&dir),
+            "[[proxy.rules]]\nhost = \"a.example.com\"\naction = \"allow\"\n",
+        )
+        .unwrap();
+        assert!(matches!(load(&dir), Err(ConfigError::Parse(_))));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn updating_rules_preserves_comments_and_other_sections() {
+        let dir = std::env::temp_dir().join(format!("bh-cfg-rules-upd-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            config_path(&dir),
+            "# my note\ntheme = \"carbon\"\n\n[proxy]\n# keep me\ntls_bypass_hosts = [\"a.example.com\"]\n\n[[proxy.rules]]\nhost = \"old.example.com\"\naction = \"skip\"\nenabled = true\n\n[routes]\nfiles = [\"/x.json\"]\n",
+        )
+        .unwrap();
+        let (next, changed) = update(&dir, |c| {
+            c.proxy.rules = vec![
+                HostRule {
+                    host: "new.example.com".into(),
+                    action: HostAction::Block,
+                    enabled: true,
+                },
+                HostRule {
+                    host: "*.b2clogin.com".into(),
+                    action: HostAction::Skip,
+                    enabled: false,
+                },
+            ];
+        })
+        .unwrap();
+        assert!(changed);
+        let raw = std::fs::read_to_string(config_path(&dir)).unwrap();
+        assert!(raw.contains("# my note"));
+        assert!(raw.contains("# keep me"));
+        assert!(raw.contains("/x.json"));
+        assert!(!raw.contains("old.example.com"));
+        assert_eq!(load(&dir).unwrap(), next);
+        let (cleared, changed) = update(&dir, |c| c.proxy.rules.clear()).unwrap();
+        assert!(changed);
+        assert!(cleared.proxy.rules.is_empty());
+        assert!(load(&dir).unwrap().proxy.rules.is_empty());
+        let raw = std::fs::read_to_string(config_path(&dir)).unwrap();
+        assert!(raw.contains("# keep me"));
+        assert!(raw.contains("/x.json"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn rule(host: &str, action: HostAction) -> HostRule {
+        HostRule {
+            host: host.into(),
+            action,
+            enabled: true,
+        }
+    }
+
+    #[test]
+    fn validate_rules_accepts_exact_and_wildcard_hosts() {
+        let rules = vec![
+            rule("API.Example.com", HostAction::Skip),
+            rule("*.b2clogin.com", HostAction::Block),
+            rule(" localhost ", HostAction::Skip),
+            rule("10.0.2.2", HostAction::Skip),
+        ];
+        let valid = validate_rules(rules).unwrap();
+        let hosts: Vec<&str> = valid.iter().map(|r| r.host.as_str()).collect();
+        assert_eq!(
+            hosts,
+            vec!["api.example.com", "*.b2clogin.com", "localhost", "10.0.2.2"]
+        );
+    }
+
+    #[test]
+    fn validate_rules_rejects_malformed_hosts() {
+        for bad in [
+            "",
+            "   ",
+            "https://example.com",
+            "example.com:443",
+            "example.com/path",
+            "exa mple.com",
+            "*",
+            "*.",
+            "*example.com",
+            "a.*.example.com",
+            "foo..example.com",
+            ".example.com",
+            "example.com.",
+            "-bad.example.com",
+            "user@example.com",
+            "example.com?x=1",
+        ] {
+            let result = validate_rules(vec![rule(bad, HostAction::Skip)]);
+            assert!(result.is_err(), "expected {bad:?} to be rejected");
+        }
+    }
+
+    #[test]
+    fn validate_rules_rejects_duplicates_case_insensitively() {
+        let err = validate_rules(vec![
+            rule("Example.com", HostAction::Skip),
+            rule("example.COM", HostAction::Block),
+        ])
+        .unwrap_err();
+        assert!(err.contains("example.com"));
+        assert!(err.to_lowercase().contains("duplicate"));
+    }
+
+    #[test]
+    fn validate_rules_treats_wildcard_and_exact_as_distinct() {
+        assert!(validate_rules(vec![
+            rule("example.com", HostAction::Skip),
+            rule("*.example.com", HostAction::Skip),
+        ])
+        .is_ok());
     }
 
     #[test]

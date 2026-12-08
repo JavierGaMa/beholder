@@ -156,6 +156,8 @@ pub fn run() {
             commands::capture::capture_stop,
             commands::capture::capture_health,
             commands::capture::capture_restart,
+            commands::host_rules::host_rules,
+            commands::host_rules::set_host_rules,
             commands::doctor::full_cleanup,
             commands::routes::list_routes,
             commands::routes::reload_routes,

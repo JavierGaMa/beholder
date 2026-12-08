@@ -1,5 +1,6 @@
 pub mod decode;
 pub mod handler;
+pub mod stats;
 pub mod ws;
 
 use bh_ca::Ca;
@@ -14,6 +15,7 @@ use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::sync::{Arc, RwLock};
 use thiserror::Error;
+pub use stats::HostStats;
 use ws::RecordingWsHandler;
 
 #[derive(Clone, Copy)]
@@ -33,6 +35,7 @@ pub type SharedRoutes = Arc<RwLock<ActiveRoutes>>;
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct HostRules {
     pub bypass: Vec<String>,
+    pub skip: Vec<String>,
     pub block: Vec<String>,
 }
 
@@ -92,6 +95,7 @@ pub async fn start_mitm(
 ) -> Result<ProxyHandle, ProxyError> {
     let rules = Arc::new(RwLock::new(HostRules {
         bypass: tls_bypass_hosts,
+        skip: Vec::new(),
         block: Vec::new(),
     }));
     start_mitm_with_rules(port, ca, body_cap, sink, metro, rules, routes).await
@@ -104,6 +108,30 @@ pub async fn start_mitm_with_rules(
     sink: Arc<dyn TrafficSink>,
     metro: MetroBypass,
     host_rules: SharedHostRules,
+    routes: SharedRoutes,
+) -> Result<ProxyHandle, ProxyError> {
+    start_mitm_with_stats(
+        port,
+        ca,
+        body_cap,
+        sink,
+        metro,
+        host_rules,
+        Arc::new(HostStats::default()),
+        routes,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn start_mitm_with_stats(
+    port: u16,
+    ca: &Ca,
+    body_cap: usize,
+    sink: Arc<dyn TrafficSink>,
+    metro: MetroBypass,
+    host_rules: SharedHostRules,
+    host_stats: Arc<HostStats>,
     routes: SharedRoutes,
 ) -> Result<ProxyHandle, ProxyError> {
     let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port)))
@@ -131,6 +159,7 @@ pub async fn start_mitm_with_rules(
             body_cap,
             metro,
             host_rules,
+            host_stats,
             routes,
         ))
         .with_websocket_handler(RecordingWsHandler::new(sink, body_cap, metro))

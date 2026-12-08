@@ -7,6 +7,7 @@ pub mod db;
 pub mod devices;
 pub mod doctor;
 pub mod export;
+pub mod host_rules;
 pub mod routes;
 
 use bh_device::CommandRunner;

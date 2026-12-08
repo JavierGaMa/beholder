@@ -1,5 +1,5 @@
 use crate::decode::{decode_content_encoding, decode_content_encoding_prefix};
-use crate::{host_matches, MetroBypass, SharedHostRules, SharedRoutes};
+use crate::{host_matches, HostStats, MetroBypass, SharedHostRules, SharedRoutes};
 use bh_core::types::*;
 use bh_core::TrafficSink;
 use futures::SinkExt;
@@ -21,6 +21,7 @@ pub struct Shared {
     pub cap: usize,
     pub metro: MetroBypass,
     pub host_rules: SharedHostRules,
+    pub host_stats: Arc<HostStats>,
     pub routes: SharedRoutes,
     pub next_exchange: AtomicU64,
 }
@@ -46,6 +47,7 @@ impl RecordingHttpHandler {
         cap: usize,
         metro: MetroBypass,
         host_rules: SharedHostRules,
+        host_stats: Arc<HostStats>,
         routes: SharedRoutes,
     ) -> Self {
         RecordingHttpHandler {
@@ -54,6 +56,7 @@ impl RecordingHttpHandler {
                 cap,
                 metro,
                 host_rules,
+                host_stats,
                 routes,
                 next_exchange: AtomicU64::new(1),
             }),
@@ -137,11 +140,29 @@ pub(crate) fn is_metro_destination(uri: &hudsucker::hyper::Uri, metro: MetroBypa
 }
 
 fn host_in_bypass(host: Option<&str>, hosts: &[String]) -> bool {
-    host.is_some_and(|h| hosts.iter().any(|b| host_matches(b, h)))
+    matching_pattern(host, hosts).is_some()
+}
+
+fn matching_pattern<'a>(host: Option<&str>, patterns: &'a [String]) -> Option<&'a str> {
+    let host = host?;
+    patterns
+        .iter()
+        .find(|p| host_matches(p, host))
+        .map(String::as_str)
+}
+
+fn request_host(uri: &hudsucker::hyper::Uri, headers: &HeaderMap) -> Option<String> {
+    match uri.host() {
+        Some(host) => Some(host.to_string()),
+        None => header_str(headers, "host")?
+            .parse::<Authority>()
+            .ok()
+            .map(|a| a.host().to_string()),
+    }
 }
 
 fn blocked() -> Response<Body> {
-    let mut res = Response::new(Body::from("blocked by Beholder block_hosts"));
+    let mut res = Response::new(Body::from("blocked by a Beholder host rule"));
     *res.status_mut() = StatusCode::FORBIDDEN;
     res
 }
@@ -241,11 +262,12 @@ impl HttpHandler for RecordingHttpHandler {
         _ctx: &HttpContext,
         req: Request<Body>,
     ) -> RequestOrResponse {
-        let is_blocked = {
+        let blocked_by = {
             let rules = self.shared.host_rules.read().unwrap_or_else(|e| e.into_inner());
-            host_in_bypass(req.uri().host(), &rules.block)
+            matching_pattern(req.uri().host(), &rules.block).map(str::to_string)
         };
-        if is_blocked {
+        if let Some(pattern) = blocked_by {
+            self.shared.host_stats.record_hit(&pattern);
             self.bypassing = true;
             return blocked().into();
         }
@@ -260,6 +282,9 @@ impl HttpHandler for RecordingHttpHandler {
             let (mut parts, body) = req.into_parts();
             apply_emulator_rewrite(&mut parts.uri, &mut parts.headers);
             return Request::from_parts(parts, body).into();
+        }
+        if let Some(host) = request_host(req.uri(), req.headers()) {
+            self.shared.host_stats.record_decrypted(&host);
         }
         let id = self.shared.next_exchange.fetch_add(1, Ordering::SeqCst);
         self.current = Some(id);
@@ -525,8 +550,24 @@ impl HttpHandler for RecordingHttpHandler {
     }
 
     async fn should_intercept(&mut self, _ctx: &HttpContext, req: &Request<Body>) -> bool {
-        let rules = self.shared.host_rules.read().unwrap_or_else(|e| e.into_inner());
-        !bypasses_intercept(req.uri(), self.shared.metro, &rules.bypass)
+        let skipped_by = {
+            let rules = self.shared.host_rules.read().unwrap_or_else(|e| e.into_inner());
+            if let Some(pattern) = matching_pattern(req.uri().host(), &rules.skip) {
+                Some(pattern.to_string())
+            } else if bypasses_intercept(req.uri(), self.shared.metro, &rules.bypass) {
+                return false;
+            } else {
+                None
+            }
+        };
+        if let Some(pattern) = skipped_by {
+            self.shared.host_stats.record_hit(&pattern);
+            return false;
+        }
+        if let Some(host) = req.uri().host() {
+            self.shared.host_stats.record_connect(host);
+        }
+        true
     }
 }
 

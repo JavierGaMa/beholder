@@ -45,18 +45,32 @@ The **Routes** view can edit this list for you with **Connect services**, **Choo
 
 ## Ignoring and blocking hosts
 
-Some traffic cannot or should not be intercepted: sign-in pages opened in a browser tab, SDKs that pin their certificate, or services you do not want to depend on Beholder during a test run. Two lists under `[proxy]` control this, and both apply live to new connections while a capture is running, so you do not need to stop the capture or the emulator.
+Some traffic cannot or should not be intercepted: sign-in pages opened in a browser tab, SDKs that pin their certificate, or services you do not want to depend on Beholder during a test run. Two settings under `[proxy]` control this, and both apply live to new connections while a capture is running, so you do not need to stop the capture or the emulator.
 
 ```toml
 [proxy]
-tls_bypass_hosts = ["www.google.com", "*.b2clogin.com", "login.microsoftonline.com"]
-block_hosts = ["telemetry.example.com"]
+tls_bypass_hosts = ["www.google.com", "connectivitycheck.gstatic.com", "play.googleapis.com"]
+
+[[proxy.rules]]
+host = "*.b2clogin.com"
+action = "skip"
+enabled = true
+
+[[proxy.rules]]
+host = "telemetry.example.com"
+action = "block"
+enabled = true
 ```
 
-- `tls_bypass_hosts`: the connection is relayed untouched. The app sees the real certificate and works as if Beholder were not there; the traffic is not recorded.
-- `block_hosts`: the connection is refused with `403` and never leaves your machine. A blocked host wins over a bypassed one.
+- `tls_bypass_hosts`: always-on list of hosts that are relayed untouched. The app sees the real certificate and works as if Beholder were not there; the traffic is not recorded. These hosts are not counted.
+- `[[proxy.rules]]`: one block per host rule, empty by default. `host` is an exact host or a wildcard, `action` is `"skip"` or `"block"`, and `enabled` defaults to `true`. Any other `action` is a configuration error.
+- `skip`: behaves like `tls_bypass_hosts`: the connection is relayed untouched and not recorded.
+- `block`: the connection is refused with `403` and never leaves your machine.
+- A blocked host wins over a skipped one. A disabled rule has no effect, and the host is captured as usual.
 
-Entries are exact hosts or `*.example.com` wildcards. A wildcard matches subdomains only, not `example.com` itself. A connection that is already open keeps the rule it started with; the app picks up a new rule on its next connection.
+Hosts are exact names or `*.example.com` wildcards, compared case-insensitively. A wildcard matches subdomains only, not `example.com` itself. A connection that is already open keeps the rule it started with; the app picks up a new rule on its next connection.
+
+While a capture runs, Beholder counts how many connections each rule skipped or blocked since the capture started. It also reports hosts that look like they reject the Beholder certificate: at least two intercepted tunnels, no decrypted request, and the last tunnel at least 2 seconds old. Hosts that already have an enabled rule are not reported. This is a heuristic, so treat the list as a hint.
 
 ## Screen map
 
