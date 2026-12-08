@@ -11,8 +11,8 @@ pub mod types;
 pub use avd::{
     accept_licenses, create_avd_with_stdin, enrich_avds_from_config, find_aapt,
     launch_emulator_detached, parse_avdmanager_list, parse_badging_package, parse_device_profiles,
-    parse_sdkmanager_images, read_apk_package, AvdManager, FakeSdkRunner, RealSdkRunner, SdkTool,
-    SdkToolRunner,
+    parse_sdkmanager_images, parse_sdkmanager_images_for, read_apk_package, AvdManager,
+    FakeSdkRunner, RealSdkRunner, SdkTool, SdkToolRunner,
 };
 pub use doctor::{apply_basic_fix, run_checks, CheckStatus, DoctorCheck, FixId};
 pub use probe::{
@@ -63,9 +63,14 @@ impl<'a> DeviceScanner for AdbScanner<'a> {
     fn list(&self) -> Result<Vec<Device>, DeviceError> {
         let out = self.runner.run(&["devices", "-l"])?;
         let mut devices = vec![];
-        for line in out.stdout.lines().skip(1) {
+        let mut header_seen = false;
+        for line in out.stdout.lines() {
             let line = line.trim();
-            if line.is_empty() {
+            if !header_seen {
+                header_seen = line.starts_with("List of devices attached");
+                continue;
+            }
+            if line.is_empty() || line.starts_with('*') {
                 continue;
             }
             let mut parts = line.split_whitespace();
@@ -559,5 +564,24 @@ mod tests {
         let device = AdbDevice::new(&runner, "emulator-5554");
         let err = ApkInstaller::uninstall(&device, "com.example.app").unwrap_err();
         assert!(err.to_string().contains("DELETE_FAILED_INTERNAL_ERROR"));
+    }
+
+    #[test]
+    fn list_ignores_daemon_preamble() {
+        let runner = FakeRunner::new();
+        runner.enqueue_ok("* daemon not running; starting now at tcp:5037\n* daemon started successfully\nList of devices attached\nemulator-5554\tdevice product:sdk model:Pixel_7 device:emu\n\n");
+        let devices = AdbScanner::new(&runner).list().unwrap();
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].serial, "emulator-5554");
+        assert_eq!(devices[0].state, DeviceState::Online);
+    }
+
+    #[test]
+    fn list_ignores_star_lines_after_header() {
+        let runner = FakeRunner::new();
+        runner.enqueue_ok("List of devices attached\r\n* daemon started successfully\r\nemulator-5554\tdevice\r\n");
+        let devices = AdbScanner::new(&runner).list().unwrap();
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].serial, "emulator-5554");
     }
 }
