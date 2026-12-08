@@ -471,8 +471,8 @@ impl AgentStore {
     }
 
     pub fn metrics_json(&self) -> Value {
-        let st = self.session.lock().unwrap();
         let q = self.exchanges.lock().unwrap();
+        let st = self.session.lock().unwrap();
         serde_json::json!({
             "session": {
                 "count": st.count,
@@ -647,6 +647,34 @@ mod tests {
             },
             timing: bh_core::types::Timing { ttfb_ms: Some(10), download_ms: Some(5), total_ms: Some(50) },
             protocol: "http/1.1".into(),
+        }
+    }
+
+    #[test]
+    fn ingest_and_metrics_do_not_deadlock() {
+        let s = std::sync::Arc::new(AgentStore::new(AgentLimits::default()));
+        let n = 20_000u64;
+        for id in 0..n {
+            s.ingest_traffic(&started(id, "/x"));
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let a = s.clone();
+        let tx_a = tx.clone();
+        std::thread::spawn(move || {
+            for id in 0..n {
+                a.ingest_traffic(&completed(id, 500));
+            }
+            tx_a.send(()).ok();
+        });
+        let b = s.clone();
+        std::thread::spawn(move || {
+            for _ in 0..n {
+                b.metrics_json();
+            }
+            tx.send(()).ok();
+        });
+        for _ in 0..2 {
+            rx.recv_timeout(std::time::Duration::from_secs(20)).expect("deadlock");
         }
     }
 

@@ -94,13 +94,29 @@ fn write_discovery(path: PathBuf, port: u16, token: &str) -> std::io::Result<()>
         std::fs::create_dir_all(parent)?;
     }
     let body = json!({ "port": port, "token": token }).to_string();
-    std::fs::write(&path, body)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&path)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
     }
+    std::io::Write::write_all(&mut file, body.as_bytes())?;
     Ok(())
+}
+
+struct ConnGuard(Arc<AgentStore>);
+
+impl Drop for ConnGuard {
+    fn drop(&mut self) {
+        self.0.agent_conn_close();
+    }
 }
 
 async fn handle(mut stream: TcpStream, store: Arc<AgentStore>, token: String) -> std::io::Result<()> {
@@ -136,9 +152,10 @@ async fn handle(mut stream: TcpStream, store: Arc<AgentStore>, token: String) ->
             .map(|(k, v)| k.trim().eq_ignore_ascii_case("authorization") && v.trim() == expected)
             .unwrap_or(false)
     });
-    if auth_ok {
+    let _guard = auth_ok.then(|| {
         store.agent_conn_open();
-    }
+        ConnGuard(store.clone())
+    });
     let content_length = head_text
         .lines()
         .find_map(|l| {
@@ -174,11 +191,7 @@ async fn handle(mut stream: TcpStream, store: Arc<AgentStore>, token: String) ->
     } else {
         (405, json!({ "error": "method_not_allowed" }))
     };
-    let result = respond(stream, status, &body).await;
-    if auth_ok {
-        store.agent_conn_close();
-    }
-    result
+    respond(stream, status, &body).await
 }
 
 async fn route_post(store: &Arc<AgentStore>, target: &str, body: &str) -> (u16, Value) {
@@ -581,6 +594,48 @@ mod tests {
         assert_eq!(c.active, 0);
         assert!(c.last_seen_ms.is_none());
         server.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn connection_counter_released_after_body_read_error() {
+        let store = store_with_one();
+        let handle = serve_with(store.clone(), "127.0.0.1:0", "tok", None).await.unwrap();
+        use tokio::io::AsyncWriteExt;
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", handle.port)).await.unwrap();
+        let req = "POST /db/query HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer tok\r\nContent-Length: 100\r\n\r\nab";
+        stream.write_all(req.as_bytes()).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        stream.set_linger(Some(std::time::Duration::ZERO)).unwrap();
+        drop(stream);
+        let mut active = u64::MAX;
+        for _ in 0..40 {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            active = store.connections().active as u64;
+            if active == 0 {
+                break;
+            }
+        }
+        assert_eq!(store.connections().total, 1);
+        assert_eq!(active, 0);
+        handle.shutdown().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn discovery_file_is_private_and_tightened_when_preexisting() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("bh-agent-perm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let fresh = dir.join("fresh.json");
+        write_discovery(fresh.clone(), 1, "tok").unwrap();
+        assert_eq!(std::fs::metadata(&fresh).unwrap().permissions().mode() & 0o777, 0o600);
+        let old = dir.join("old.json");
+        std::fs::write(&old, "x").unwrap();
+        std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o644)).unwrap();
+        write_discovery(old.clone(), 1, "tok").unwrap();
+        assert_eq!(std::fs::metadata(&old).unwrap().permissions().mode() & 0o777, 0o600);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
