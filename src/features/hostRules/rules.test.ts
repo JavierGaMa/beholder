@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  optimisticSnapshot,
   addRule,
   counterLabel,
   INVALID_HOST,
@@ -81,5 +82,23 @@ describe("labels", () => {
   it("summarizes how many rules are on", () => {
     expect(summaryLabel([skip, { ...block, enabled: false }])).toBe("1 of 2 on. Everything else is captured");
     expect(summaryLabel([])).toBe("0 of 0 on. Everything else is captured");
+  });
+});
+
+describe("optimisticSnapshot", () => {
+  it("applies the next list at once and keeps known hit counts", () => {
+    const prev = {
+      rules: [{ host: "a.example.com", action: "skip" as const, enabled: true, hits: 7 }],
+      failing: ["b.example.com"],
+    };
+    const next = optimisticSnapshot(prev, [
+      { host: "a.example.com", action: "block", enabled: true },
+      { host: "b.example.com", action: "skip", enabled: true },
+    ]);
+    expect(next.rules).toEqual([
+      { host: "a.example.com", action: "block", enabled: true, hits: 7 },
+      { host: "b.example.com", action: "skip", enabled: true, hits: 0 },
+    ]);
+    expect(next.failing).toEqual([]);
   });
 });

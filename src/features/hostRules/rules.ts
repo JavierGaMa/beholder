@@ -58,3 +58,12 @@ export function summaryLabel(rules: HostRule[]): string {
 export function toPayload(rules: HostRule[]): HostRule[] {
   return rules.map(({ host, action, enabled }) => ({ host, action, enabled }));
 }
+
+export function optimisticSnapshot(prev: HostRulesSnapshot, rules: HostRule[]): HostRulesSnapshot {
+  const hits = new Map(prev.rules.map((r) => [r.host, r.hits]));
+  const active = new Set(rules.filter((r) => r.enabled).map((r) => r.host));
+  return {
+    rules: rules.map((r) => ({ host: r.host, action: r.action, enabled: r.enabled, hits: hits.get(r.host) ?? 0 })),
+    failing: prev.failing.filter((host) => !active.has(host)),
+  };
+}

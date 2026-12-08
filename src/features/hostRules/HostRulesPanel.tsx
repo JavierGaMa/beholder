@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import clsx from "clsx";
 import { Trash2 } from "lucide-react";
@@ -97,6 +97,11 @@ function RuleRow({
   );
 }
 
+function appendRule(current: HostRule[], input: string): HostRule[] {
+  const next = addRule(current, input);
+  return next.ok ? next.rules : current;
+}
+
 export function HostRulesPanelView({
   rules,
   failing,
@@ -106,7 +111,7 @@ export function HostRulesPanelView({
   rules: HostRuleStatus[];
   failing: string[];
   error: string | null;
-  onCommit: (next: HostRule[]) => void;
+  onCommit: (change: (current: HostRule[]) => HostRule[]) => void;
 }) {
   const [draft, setDraft] = useState("");
   const [inputError, setInputError] = useState<string | null>(null);
@@ -122,7 +127,7 @@ export function HostRulesPanelView({
     }
     setInputError(null);
     setDraft("");
-    onCommit(next.rules);
+    onCommit((current) => appendRule(current, draft));
   }
 
   function skipFailing(host: string) {
@@ -132,7 +137,7 @@ export function HostRulesPanelView({
       return;
     }
     setChipError(null);
-    onCommit(next.rules);
+    onCommit((current) => appendRule(current, host));
   }
 
   const shownError = inputError ?? chipError;
@@ -194,9 +199,9 @@ export function HostRulesPanelView({
             <RuleRow
               key={rule.host}
               rule={rule}
-              onToggle={() => onCommit(toggleRule(rules, rule.host))}
-              onSwitch={() => onCommit(switchAction(rules, rule.host))}
-              onRemove={() => onCommit(removeRule(rules, rule.host))}
+              onToggle={() => onCommit((current) => toggleRule(current, rule.host))}
+              onSwitch={() => onCommit((current) => switchAction(current, rule.host))}
+              onRemove={() => onCommit((current) => removeRule(current, rule.host))}
             />
           ))}
         </ul>
@@ -208,6 +213,7 @@ export function HostRulesPanelView({
 export function HostRulesPanel() {
   const query = useHostRules();
   const save = useSetHostRules();
+  const pending = useRef<HostRule[] | null>(null);
   if (query.isPending) return null;
   if (!query.data) return <ErrorBox message={qError(query.error) ?? "Could not load host rules"} />;
   return (
@@ -215,7 +221,15 @@ export function HostRulesPanel() {
       rules={query.data.rules}
       failing={query.data.failing}
       error={qError(save.error)}
-      onCommit={(next) => save.mutate(next)}
+      onCommit={(change) => {
+        const next = change(pending.current ?? query.data.rules);
+        pending.current = next;
+        save.mutate(next, {
+          onSettled: () => {
+            if (pending.current === next) pending.current = null;
+          },
+        });
+      }}
     />
   );
 }
