@@ -4,19 +4,9 @@ use std::sync::Arc;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 
-pub const PROXY_HOST: &str = "10.0.2.2";
-pub const DEVICE_PROXY_HOST: &str = "127.0.0.1";
 const TUNNEL_INTERVAL: Duration = Duration::from_secs(2);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(1);
 const TICK_INTERVAL: Duration = Duration::from_secs(3);
-
-pub fn proxy_host(serial: &str) -> &'static str {
-    if bh_device::is_emulator_serial(serial) {
-        PROXY_HOST
-    } else {
-        DEVICE_PROXY_HOST
-    }
-}
 
 pub fn spawn_tunnel_task(
     runner: Arc<dyn CommandRunner>,
@@ -116,6 +106,7 @@ async fn badge_loop(app: AppHandle, mut shutdown: tokio::sync::oneshot::Receiver
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bh_capture::proxy_host;
 
     #[test]
     fn emulators_use_the_host_alias_and_phones_use_loopback() {
