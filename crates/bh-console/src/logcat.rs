@@ -11,6 +11,14 @@ pub trait LogStream: Send {
 
 pub trait LogStreamFactory: Send + Sync {
     fn open(&self, serial: &str, buffers: &[LogBuffer]) -> Result<Box<dyn LogStream>, ConsoleError>;
+
+    fn open_resumed(
+        &self,
+        serial: &str,
+        buffers: &[LogBuffer],
+    ) -> Result<Box<dyn LogStream>, ConsoleError> {
+        self.open(serial, buffers)
+    }
 }
 
 pub trait ConsoleSink: Send + Sync {
@@ -25,8 +33,8 @@ fn buffer_names(buffers: &[LogBuffer]) -> Vec<&'static str> {
     }
 }
 
-fn logcat_args(serial: &str, buffers: &[LogBuffer]) -> Vec<String> {
-    vec![
+fn logcat_args(serial: &str, buffers: &[LogBuffer], resume: bool) -> Vec<String> {
+    let mut args = vec![
         "-s".into(),
         serial.into(),
         "logcat".into(),
@@ -34,7 +42,12 @@ fn logcat_args(serial: &str, buffers: &[LogBuffer]) -> Vec<String> {
         "threadtime".into(),
         "-b".into(),
         buffer_names(buffers).join(","),
-    ]
+    ];
+    if resume {
+        args.push("-T".into());
+        args.push("1".into());
+    }
+    args
 }
 
 pub struct AdbLogcatFactory {
@@ -49,10 +62,15 @@ impl AdbLogcatFactory {
     }
 }
 
-impl LogStreamFactory for AdbLogcatFactory {
-    fn open(&self, serial: &str, buffers: &[LogBuffer]) -> Result<Box<dyn LogStream>, ConsoleError> {
+impl AdbLogcatFactory {
+    fn spawn(
+        &self,
+        serial: &str,
+        buffers: &[LogBuffer],
+        resume: bool,
+    ) -> Result<Box<dyn LogStream>, ConsoleError> {
         let child = Command::new(&self.adb_path)
-            .args(logcat_args(serial, buffers))
+            .args(logcat_args(serial, buffers, resume))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -64,6 +82,20 @@ impl LogStreamFactory for AdbLogcatFactory {
                 _ => ConsoleError::Other(e.to_string()),
             })?;
         Ok(Box::new(AdbLogcatStream::new(child)?))
+    }
+}
+
+impl LogStreamFactory for AdbLogcatFactory {
+    fn open(&self, serial: &str, buffers: &[LogBuffer]) -> Result<Box<dyn LogStream>, ConsoleError> {
+        self.spawn(serial, buffers, false)
+    }
+
+    fn open_resumed(
+        &self,
+        serial: &str,
+        buffers: &[LogBuffer],
+    ) -> Result<Box<dyn LogStream>, ConsoleError> {
+        self.spawn(serial, buffers, true)
     }
 }
 
@@ -94,16 +126,19 @@ impl Drop for AdbLogcatStream {
 
 impl LogStream for AdbLogcatStream {
     fn lines(&mut self) -> Option<String> {
-        let mut buf = String::new();
-        match self.reader.read_line(&mut buf) {
-            Ok(0) => None,
-            Ok(_) => {
-                while buf.ends_with('\n') || buf.ends_with('\r') {
-                    buf.pop();
-                }
-                Some(buf)
+        read_lossy_line(&mut self.reader)
+    }
+}
+
+fn read_lossy_line<R: BufRead>(reader: &mut R) -> Option<String> {
+    let mut buf = Vec::new();
+    match reader.read_until(b'\n', &mut buf) {
+        Ok(0) | Err(_) => None,
+        Ok(_) => {
+            while buf.last().is_some_and(|b| *b == b'\n' || *b == b'\r') {
+                buf.pop();
             }
-            Err(_) => None,
+            Some(String::from_utf8_lossy(&buf).into_owned())
         }
     }
 }
@@ -128,6 +163,7 @@ impl LogStream for FakeLogStream {
 
 pub struct FakeLogStreamFactory {
     pub opens: Mutex<Vec<(String, Vec<LogBuffer>)>>,
+    pub resumes: Mutex<Vec<bool>>,
     pub streams: Mutex<VecDeque<Result<Vec<String>, ConsoleError>>>,
 }
 
@@ -135,6 +171,7 @@ impl FakeLogStreamFactory {
     pub fn new() -> Self {
         FakeLogStreamFactory {
             opens: Mutex::new(vec![]),
+            resumes: Mutex::new(vec![]),
             streams: Mutex::new(VecDeque::new()),
         }
     }
@@ -163,6 +200,26 @@ impl Default for FakeLogStreamFactory {
 
 impl LogStreamFactory for FakeLogStreamFactory {
     fn open(&self, serial: &str, buffers: &[LogBuffer]) -> Result<Box<dyn LogStream>, ConsoleError> {
+        self.record(serial, buffers, false)
+    }
+
+    fn open_resumed(
+        &self,
+        serial: &str,
+        buffers: &[LogBuffer],
+    ) -> Result<Box<dyn LogStream>, ConsoleError> {
+        self.record(serial, buffers, true)
+    }
+}
+
+impl FakeLogStreamFactory {
+    fn record(
+        &self,
+        serial: &str,
+        buffers: &[LogBuffer],
+        resumed: bool,
+    ) -> Result<Box<dyn LogStream>, ConsoleError> {
+        self.resumes.lock().unwrap().push(resumed);
         self.opens
             .lock()
             .unwrap()
@@ -204,6 +261,7 @@ mod tests {
         let args = logcat_args(
             "emulator-5554",
             &[LogBuffer::Main, LogBuffer::System, LogBuffer::Crash],
+            false,
         );
         assert_eq!(
             args,
@@ -220,10 +278,29 @@ mod tests {
     }
 
     #[test]
+    fn resume_args_start_from_the_tail() {
+        let args = logcat_args("emu", &[], true);
+        assert_eq!(&args[args.len() - 2..], ["-T", "1"]);
+    }
+
+    #[test]
+    fn invalid_utf8_does_not_end_the_stream() {
+        let data: &[u8] = b"first\r\nbad \xff\xfe byte\nlast\n";
+        let mut reader = std::io::BufReader::new(data);
+        assert_eq!(read_lossy_line(&mut reader).as_deref(), Some("first"));
+        assert_eq!(
+            read_lossy_line(&mut reader).as_deref(),
+            Some("bad \u{fffd}\u{fffd} byte")
+        );
+        assert_eq!(read_lossy_line(&mut reader).as_deref(), Some("last"));
+        assert_eq!(read_lossy_line(&mut reader), None);
+    }
+
+    #[test]
     fn default_buffers_cover_main_system_crash() {
-        let args = logcat_args("emu", &[]);
+        let args = logcat_args("emu", &[], false);
         assert_eq!(args.last().unwrap(), "main,system,crash");
-        let args = logcat_args("emu", &[LogBuffer::Radio]);
+        let args = logcat_args("emu", &[LogBuffer::Radio], false);
         assert_eq!(args.last().unwrap(), "radio");
     }
 
