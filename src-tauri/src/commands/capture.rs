@@ -89,6 +89,7 @@ async fn start_capture(
         previous_port = Some(existing.port);
         existing.stop().await;
     }
+    state.stop_guardian().await;
     if let Some(prev) = state.tunnel_task.lock().await.take() {
         prev.stop().await;
     }
@@ -157,6 +158,9 @@ async fn start_capture(
         }
     };
     *state.companion.lock().await = through_companion;
+    state
+        .start_guardian(serial, &dir, vec![port, metro_port], through_companion)
+        .await;
 
     let metro_task = crate::metro::spawn_metro_task(app.clone());
     if !bh_device::is_emulator_serial(serial) {
@@ -184,6 +188,7 @@ pub async fn capture_stop(
 }
 
 async fn stop_capture(state: &AppState, app: &tauri::AppHandle) -> Result<(), String> {
+    state.stop_guardian().await;
     if let Some(metro_task) = state.metro_task.lock().await.take() {
         metro_task.stop().await;
     }

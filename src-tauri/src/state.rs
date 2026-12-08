@@ -12,6 +12,38 @@ type RouteChange = Result<
     bh_routes::discovery::RouteConfigError,
 >;
 
+pub struct GuardianHandle {
+    child: std::process::Child,
+    stdin: Option<std::process::ChildStdin>,
+}
+
+impl GuardianHandle {
+    pub fn spawn(args: &bh_capture::guardian::Args) -> std::io::Result<Self> {
+        use std::process::{Command, Stdio};
+        let exe = std::env::current_exe()?;
+        let mut child = Command::new(exe)
+            .arg(bh_capture::guardian::FLAG)
+            .args(bh_capture::guardian::spawn_args(args))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let stdin = child.stdin.take();
+        Ok(GuardianHandle { child, stdin })
+    }
+
+    pub fn stop(mut self) {
+        if let Some(mut stdin) = self.stdin.take() {
+            use std::io::Write;
+            let _ = writeln!(stdin, "{}", bh_capture::guardian::STOP_LINE);
+            let _ = stdin.flush();
+        }
+        std::thread::spawn(move || {
+            let _ = self.child.wait();
+        });
+    }
+}
+
 pub struct AppState {
     runner: AsyncMutex<Option<Arc<RealRunner>>>,
     pub proxy: AsyncMutex<Option<bh_proxy::ProxyHandle>>,
@@ -20,6 +52,7 @@ pub struct AppState {
     pub metro_task: AsyncMutex<Option<crate::metro::MetroTaskHandle>>,
     pub tunnel_task: AsyncMutex<Option<crate::metro::MetroTaskHandle>>,
     pub companion: AsyncMutex<bool>,
+    pub guardian: AsyncMutex<Option<GuardianHandle>>,
     pub capture_lock: AsyncMutex<()>,
     pub routes: bh_proxy::SharedRoutes,
     pub host_rules: bh_proxy::SharedHostRules,
@@ -37,11 +70,40 @@ impl AppState {
             metro_task: AsyncMutex::new(None),
             tunnel_task: AsyncMutex::new(None),
             companion: AsyncMutex::new(false),
+            guardian: AsyncMutex::new(None),
             capture_lock: AsyncMutex::new(()),
             routes: bh_proxy::SharedRoutes::default(),
             host_rules: bh_proxy::SharedHostRules::default(),
             host_stats: Arc::new(bh_proxy::HostStats::default()),
             route_catalog: AsyncMutex::new(None),
+        }
+    }
+
+    pub async fn stop_guardian(&self) {
+        if let Some(guardian) = self.guardian.lock().await.take() {
+            guardian.stop();
+        }
+    }
+
+    pub async fn start_guardian(
+        &self,
+        serial: &str,
+        dir: &std::path::Path,
+        ports: Vec<u16>,
+        companion: bool,
+    ) {
+        let args = bh_capture::guardian::Args {
+            serial: serial.to_string(),
+            dir: dir.to_path_buf(),
+            ports,
+            companion,
+        };
+        match GuardianHandle::spawn(&args) {
+            Ok(handle) => {
+                self.stop_guardian().await;
+                *self.guardian.lock().await = Some(handle);
+            }
+            Err(e) => eprintln!("could not start the device guardian: {e}"),
         }
     }
 

@@ -10,6 +10,33 @@ mod window_blur;
 use std::sync::Arc;
 use tauri::Manager;
 
+struct LazyRunner(std::sync::OnceLock<Result<bh_device::RealRunner, String>>);
+
+impl bh_device::CommandRunner for LazyRunner {
+    fn run(&self, args: &[&str]) -> Result<bh_device::Output, bh_device::DeviceError> {
+        let runner = self
+            .0
+            .get_or_init(|| bh_device::RealRunner::discover().map_err(|e| e.to_string()));
+        match runner {
+            Ok(runner) => runner.run(args),
+            Err(e) => Err(bh_device::DeviceError::Other(e.clone())),
+        }
+    }
+}
+
+pub fn run_guardian(args: impl IntoIterator<Item = String>) -> i32 {
+    let args = match bh_capture::guardian::parse_args(args) {
+        Ok(args) => args,
+        Err(e) => {
+            eprintln!("{e}\n{}", bh_capture::guardian::USAGE);
+            return 2;
+        }
+    };
+    let runner = LazyRunner(std::sync::OnceLock::new());
+    bh_capture::guardian::run(std::io::stdin().lock(), &runner, &args);
+    0
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -218,6 +245,7 @@ pub fn run() {
         if let tauri::RunEvent::Exit = event {
             tauri::async_runtime::block_on(async {
                 let state = app_handle.state::<state::AppState>();
+                state.stop_guardian().await;
                 if let Some(metro_task) = state.metro_task.lock().await.take() {
                     metro_task.stop().await;
                 }

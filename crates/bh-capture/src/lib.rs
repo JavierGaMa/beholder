@@ -1,5 +1,6 @@
 pub mod checks;
 pub mod companion_session;
+pub mod guardian;
 pub mod hosts;
 pub mod proxy_restore;
 pub mod start;
