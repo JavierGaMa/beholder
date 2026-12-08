@@ -314,12 +314,32 @@ async fn locate(id: i64) -> Result<Value, String> {
         .ok_or("request not found")?;
     let pattern = stable_suffix(url);
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    search_repo(&cwd, &pattern)
+}
+
+fn search_repo(cwd: &std::path::Path, pattern: &str) -> Result<Value, String> {
     let out = std::process::Command::new("rg")
-        .args(["--line-number", "--no-heading", "-e", &pattern])
-        .current_dir(&cwd)
+        .args(["--line-number", "--no-heading", "-F", "-e", pattern])
+        .current_dir(cwd)
         .output()
         .map_err(|e| format!("rg is required for locate: {e}"))?;
-    let stdout_text = String::from_utf8_lossy(&out.stdout).into_owned();
+    interpret_rg(
+        out.status.code(),
+        &String::from_utf8_lossy(&out.stdout),
+        &String::from_utf8_lossy(&out.stderr),
+        pattern,
+    )
+}
+
+fn interpret_rg(code: Option<i32>, stdout_text: &str, stderr_text: &str, pattern: &str) -> Result<Value, String> {
+    if !matches!(code, Some(0) | Some(1)) {
+        let detail = stderr_text.trim();
+        return Err(format!(
+            "rg failed ({}): {}",
+            code.map(|c| c.to_string()).unwrap_or_else(|| "signal".into()),
+            if detail.is_empty() { "no output" } else { detail }
+        ));
+    }
     let matches: Vec<&str> = stdout_text.lines().take(20).collect();
     if matches.is_empty() {
         return Ok(json!({
@@ -336,7 +356,13 @@ async fn handle_line(line: &str) -> Option<Value> {
     if trimmed.is_empty() {
         return None;
     }
-    let Ok(msg) = serde_json::from_str::<Value>(trimmed) else { return None };
+    let Ok(msg) = serde_json::from_str::<Value>(trimmed) else {
+        return Some(json!({
+            "jsonrpc": "2.0",
+            "id": null,
+            "error": { "code": -32700, "message": "Parse error" }
+        }));
+    };
     let id = msg.get("id")?.clone();
     let method = msg.get("method").and_then(Value::as_str).unwrap_or("").to_string();
     let params = msg.get("params").cloned();
@@ -371,6 +397,38 @@ async fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn malformed_json_line_gets_parse_error() {
+        let out = handle_line("{not json").await.unwrap();
+        assert_eq!(out["jsonrpc"], "2.0");
+        assert!(out["id"].is_null());
+        assert_eq!(out["error"]["code"], -32700);
+        assert_eq!(out["error"]["message"], "Parse error");
+    }
+
+    #[test]
+    fn rg_error_status_is_a_tool_error() {
+        let err = interpret_rg(Some(2), "", "regex parse error", "a(b").unwrap_err();
+        assert!(err.contains("regex parse error"));
+        let ok = interpret_rg(Some(1), "", "", "zzz").unwrap();
+        assert_eq!(ok["matches"], json!([]));
+    }
+
+    #[test]
+    fn locate_search_uses_fixed_strings() {
+        let dir = std::env::temp_dir().join(format!("bh-mcp-locate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), "axb\nliteral a.b here\nf(x)\n").unwrap();
+        let res = search_repo(&dir, "a.b").unwrap();
+        let hits = res["matches"].as_array().unwrap();
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].as_str().unwrap().contains("literal a.b"));
+        let res = search_repo(&dir, "f(x").unwrap();
+        assert_eq!(res["matches"].as_array().unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[tokio::test]
     async fn initialize_returns_capabilities() {
