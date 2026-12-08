@@ -2,7 +2,7 @@
 
 The screen map shows which screens your app visited during a capture, how it moved between them, and which endpoints each screen called. It needs no change in the app beyond the screen view analytics it already sends.
 
-Open the **Screen map** view (Cmd/Ctrl+9), start a capture and use the app. Visited screens are solid, screens known only from source code are dashed, and selecting a screen lists its calls. Dashed arrows are transitions that exist in the source but were not seen.
+Open the **Screen map** view (Cmd/Ctrl+9), start a capture and use the app. Visited screens are solid, screens known only from source code are dashed, and selecting a screen lists its calls. Dashed arrows are transitions that exist in the source but were not seen. A pair of screens visited both ways is one arrow with two heads.
 
 ## How screens are detected
 

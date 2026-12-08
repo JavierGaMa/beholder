@@ -114,19 +114,25 @@ function ScreenGraph({
             <marker id="screen-arrow" viewBox="0 0 8 8" refX="8" refY="4" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="8" orient="auto">
               <path d="M 0 0 L 8 4 L 0 8 z" fill="var(--muted)" />
             </marker>
+            <marker id="screen-arrow-start" viewBox="0 0 8 8" refX="0" refY="4" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="8" orient="auto">
+              <path d="M 8 0 L 0 4 L 8 8 z" fill="var(--muted)" />
+            </marker>
           </defs>
-          {layout.edges.map(({ transition, d }) => {
-            const touches = selected === transition.from || selected === transition.to;
+          {layout.edges.map(({ transition, back, d }) => {
+            const ends = [transition.from, transition.to];
+            const touches = selected != null && ends.includes(selected);
+            const seen = transition.count > 0 || (back?.count ?? 0) > 0;
             return (
               <path
-                key={JSON.stringify([transition.from, transition.to])}
+                key={JSON.stringify(ends)}
                 d={d}
                 fill="none"
                 stroke={touches ? "var(--accent)" : "var(--muted)"}
                 strokeWidth={touches ? 2 : 1}
                 strokeOpacity={touches ? 1 : 0.5}
-                strokeDasharray={transition.count === 0 ? "4 4" : undefined}
+                strokeDasharray={seen ? undefined : "4 4"}
                 markerEnd="url(#screen-arrow)"
+                markerStart={back ? "url(#screen-arrow-start)" : undefined}
               />
             );
           })}

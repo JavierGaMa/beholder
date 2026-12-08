@@ -41,7 +41,7 @@ describe("layoutScreenMap", () => {
     );
     expect(layout.nodes).toHaveLength(5);
     expect(overlapping(layout.nodes)).toBe(false);
-    expect(layout.edges).toHaveLength(3);
+    expect(layout.edges).toHaveLength(2);
     for (const node of layout.nodes) {
       expect(node.x + NODE_WIDTH).toBeLessThanOrEqual(layout.width);
       expect(node.y + NODE_HEIGHT).toBeLessThanOrEqual(layout.height);
@@ -50,5 +50,25 @@ describe("layoutScreenMap", () => {
 
   it("skips transitions that point at unknown screens", () => {
     expect(layoutScreenMap(map([screen("A")], [link("A", "GONE")])).edges).toEqual([]);
+  });
+
+  it("draws a screen pair visited both ways as one two-way edge", () => {
+    const layout = layoutScreenMap({
+      version: 1,
+      app: "a",
+      generatedAt: 1,
+      screens: [
+        { name: "Home", navigator: null, visits: 2, calls: [] },
+        { name: "MY_ROUTE", navigator: null, visits: 2, calls: [] },
+      ],
+      transitions: [
+        { from: "Home", to: "MY_ROUTE", count: 1, declared: false },
+        { from: "MY_ROUTE", to: "Home", count: 2, declared: false },
+      ],
+    });
+    expect(layout.nodes.map((n) => n.screen.name)).toEqual(["Home", "MY_ROUTE"]);
+    expect(layout.edges).toHaveLength(1);
+    expect(layout.edges[0].transition.from).toBe("Home");
+    expect(layout.edges[0].back?.from).toBe("MY_ROUTE");
   });
 });

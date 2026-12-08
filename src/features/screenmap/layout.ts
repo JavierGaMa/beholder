@@ -17,6 +17,7 @@ export interface PlacedScreen {
 
 export interface PlacedEdge {
   transition: Transition;
+  back: Transition | null;
   d: string;
 }
 
@@ -84,6 +85,16 @@ function edgePath(from: PlacedScreen, to: PlacedScreen): string {
   return `M ${x1} ${y1} C ${x1} ${low}, ${x2} ${low}, ${x2} ${y2}`;
 }
 
+function pairEdges(links: Transition[]): { transition: Transition; back: Transition | null }[] {
+  const pairs = new Map<string, { transition: Transition; back: Transition | null }>();
+  for (const link of links) {
+    const reverse = pairs.get(JSON.stringify([link.to, link.from]));
+    if (reverse && link.from !== link.to) reverse.back = link;
+    else pairs.set(JSON.stringify([link.from, link.to]), { transition: link, back: null });
+  }
+  return [...pairs.values()];
+}
+
 export function layoutScreenMap(map: ScreenMap): ScreenLayout {
   const known = new Set(map.screens.map((s) => s.name));
   const links = map.transitions.filter((t) => known.has(t.from) && known.has(t.to));
@@ -102,10 +113,15 @@ export function layoutScreenMap(map: ScreenMap): ScreenLayout {
   const at = new Map(nodes.map((n) => [n.screen.name, n]));
   return {
     nodes,
-    edges: links.map((transition) => ({
-      transition,
-      d: edgePath(at.get(transition.from)!, at.get(transition.to)!),
-    })),
+    edges: pairEdges(links).map(({ transition, back }) => {
+      const [from, to] = [at.get(transition.from)!, at.get(transition.to)!];
+      const flip = back !== null && to.x < from.x;
+      return {
+        transition: flip ? back : transition,
+        back: flip ? transition : back,
+        d: flip ? edgePath(to, from) : edgePath(from, to),
+      };
+    }),
     width: Math.max(0, ...nodes.map((n) => n.x + NODE_WIDTH)) + PADDING,
     height: Math.max(0, ...nodes.map((n) => n.y + NODE_HEIGHT)) + PADDING + LOOP,
   };
