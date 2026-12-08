@@ -6,6 +6,7 @@ fn sq(s: &str) -> String {
 
 pub fn to_curl(ex: &HttpExchange) -> String {
     let mut lines = Vec::new();
+    let mut notes: Vec<&str> = Vec::new();
     lines.push(format!(
         "curl -X {} {}",
         ex.request.method,
@@ -19,11 +20,21 @@ pub fn to_curl(ex: &HttpExchange) -> String {
         lines.push(format!("  -H {}", sq(&format!("{}: {}", h.name, h.value))));
     }
     if let Some(b) = &ex.request.body {
-        if !b.is_binary {
+        if b.is_binary {
+            notes.push("# binary body omitted");
+        } else {
+            if b.truncated {
+                notes.push("# body truncated");
+            }
             lines.push(format!("  --data-raw {}", sq(&b.text)));
         }
     }
-    lines.join(" \\\n")
+    let mut out = lines.join(" \\\n");
+    for note in notes {
+        out.push('\n');
+        out.push_str(note);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -79,6 +90,30 @@ mod tests {
         let body = BodyCapture::from_bytes(b"{\"a\":1}", Some("application/json".into()), 100);
         let ex = exchange("POST", "https://api.test.dev/v1/x", vec![], Some(body));
         assert!(to_curl(&ex).contains("--data-raw '{\"a\":1}'"));
+    }
+
+    #[test]
+    fn truncated_body_is_marked() {
+        let body = BodyCapture::from_bytes(b"abcdefgh", None, 4);
+        assert!(body.truncated);
+        let ex = exchange("POST", "https://api.test.dev/x", vec![], Some(body));
+        let out = to_curl(&ex);
+        assert_eq!(
+            out,
+            "curl -X POST 'https://api.test.dev/x' \\\n  --data-raw 'abcd'\n# body truncated"
+        );
+    }
+
+    #[test]
+    fn binary_body_is_marked() {
+        let body = BodyCapture::from_bytes(&[0, 1, 2], None, 100);
+        assert!(body.is_binary);
+        let ex = exchange("POST", "https://api.test.dev/x", vec![], Some(body));
+        let out = to_curl(&ex);
+        assert_eq!(
+            out,
+            "curl -X POST 'https://api.test.dev/x'\n# binary body omitted"
+        );
     }
 
     #[test]
