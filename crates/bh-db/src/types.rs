@@ -18,7 +18,7 @@ pub struct SnapshotInfo {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TableSummary {
     pub name: String,
-    pub row_count: i64,
+    pub row_count: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -30,7 +30,7 @@ pub struct TableColumn {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TableSchema {
     pub name: String,
-    pub row_count: i64,
+    pub row_count: Option<i64>,
     pub columns: Vec<TableColumn>,
 }
 
@@ -117,7 +117,7 @@ mod tests {
     fn table_types_serialize_snake_case() {
         let summary = serde_json::to_value(TableSummary {
             name: "users".into(),
-            row_count: 7,
+            row_count: Some(7),
         })
         .unwrap();
         assert_eq!(summary["name"], "users");
@@ -140,7 +140,7 @@ mod tests {
 
         let schema = serde_json::to_value(TableSchema {
             name: "users".into(),
-            row_count: 3,
+            row_count: Some(3),
             columns: vec![
                 TableColumn {
                     name: "id".into(),
