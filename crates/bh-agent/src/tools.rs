@@ -47,6 +47,10 @@ pub const TOOL_CATALOG: &[ToolSpec] = &[
         name: "beholder_db_query",
         description: "Run a read-only SQL query (SELECT only; writes rejected) against a pulled device-DB snapshot. Only databases pulled while Beholder ran the agent bridge are available.",
     },
+    ToolSpec {
+        name: "beholder_screenmap",
+        description: "Screen map of the current capture: screens, the calls each one makes (method, normalized path, statuses) and the transitions between them. No bodies, hosts or query strings.",
+    },
 ];
 
 pub fn catalog() -> &'static [ToolSpec] {

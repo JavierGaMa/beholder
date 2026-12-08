@@ -327,6 +327,7 @@ checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
 name = "beholder"
 version = "0.13.0"
 dependencies = [
+ "base64 0.22.1",
  "bh-agent",
  "bh-ca",
  "bh-console",
@@ -334,6 +335,7 @@ dependencies = [
  "bh-db",
  "bh-device",
  "bh-proxy",
+ "bh-screenmap",
  "futures-util",
  "notify",
  "objc2",
@@ -368,6 +370,7 @@ dependencies = [
  "bh-console",
  "bh-core",
  "bh-db",
+ "bh-screenmap",
  "rusqlite",
  "serde",
  "serde_json",
@@ -448,6 +451,17 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite",
+]
+
+[[package]]
+name = "bh-screenmap"
+version = "0.4.0"
+dependencies = [
+ "bh-core",
+ "png 0.17.16",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
 ]
 
 [[package]]

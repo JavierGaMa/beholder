@@ -10,7 +10,8 @@ beholder/
 │   ├── bh-core/        # Domain: HttpExchange, WsFrame, TrafficSink, cURL, HAR, exports
 │   ├── bh-ca/          # CA lifecycle, Android system cert naming (subject_hash_old)
 │   ├── bh-device/      # adb + SDK tooling behind traits: scanner, installer, AVD manager, doctor
-│   └── bh-proxy/       # MITM engine (hudsucker): HTTP/HTTPS/WS capture
+│   ├── bh-proxy/       # MITM engine (hudsucker): HTTP/HTTPS/WS capture
+│   └── bh-screenmap/   # Pure screen map: traffic and React Native source to .screenmap.json
 ├── src-tauri/          # Tauri shell: commands, config, batching, lifecycle
 ├── src/                # React 19 + Tailwind v4 frontend
 └── docs/               # This VitePress site

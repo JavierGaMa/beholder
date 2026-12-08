@@ -14,6 +14,7 @@ const VIEWS: View[] = [
   "apks",
   "database",
   "console",
+  "screenmap",
 ];
 
 const handlers = (): PaletteHandlers => ({
@@ -158,7 +159,7 @@ describe("searchCommands", () => {
     const cmds = buildPaletteCommands(handlers());
     const ordered = searchCommands(cmds, "", ["clear-requests", "go-to-metrics"]);
     expect(ordered[0]?.id).toBe("go-to-metrics");
-    expect(ordered[8]?.id).toBe("clear-requests");
-    expect(ordered[9]?.id).toBe("open-settings");
+    expect(ordered[9]?.id).toBe("clear-requests");
+    expect(ordered[10]?.id).toBe("open-settings");
   });
 });

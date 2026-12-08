@@ -17,6 +17,7 @@ export const VIEW_SHORTCUTS: { digit: string; view: string }[] = [
   { digit: "6", view: "apks" },
   { digit: "7", view: "database" },
   { digit: "8", view: "console" },
+  { digit: "9", view: "screenmap" },
 ];
 
 const VIEW_LABELS: Record<string, string> = {
@@ -28,6 +29,7 @@ const VIEW_LABELS: Record<string, string> = {
   apks: "APKs",
   database: "Databases",
   console: "Console",
+  screenmap: "Screen map",
 };
 
 export const SHORTCUT_GROUPS: ShortcutGroup[] = [
