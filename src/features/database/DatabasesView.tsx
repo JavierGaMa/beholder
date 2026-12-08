@@ -1,37 +1,12 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import clsx from "clsx";
-import {
-  ChevronDown,
-  ChevronLeft,
-  ChevronRight,
-  Copy,
-  Database,
-  FileDown,
-  GripHorizontal,
-  HardDriveDownload,
-  Loader2,
-  Pencil,
-  RefreshCw,
-  RotateCcw,
-  Upload,
-  X,
-} from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { GripHorizontal, Loader2 } from "lucide-react";
 import { invoke, isTauri } from "../../lib/tauri";
 import { qError } from "../../lib/query";
-import {
-  loadDbLayout,
-  loadSqlHistory,
-  loadSqlTabs,
-  saveDbLayout,
-  saveSqlHistory,
-  saveSqlTabs,
-} from "../../lib/prefs";
+import { loadSqlHistory, loadSqlTabs, saveSqlHistory, saveSqlTabs } from "../../lib/prefs";
 import { EmptyState } from "../../components/ui/primitives";
 import { Button } from "../../components/ui/Button";
 import { ErrorBox } from "../../components/ui/ErrorBox";
-import { Menu } from "../../components/ui/Menu";
 import { toast } from "../../components/ui/toast";
-import { DevicePicker } from "../apks/DevicePicker";
 import {
   useAppDatabasesQuery,
   useAppPackagesQuery,
@@ -46,20 +21,15 @@ import {
   type QueryResult,
   type SnapshotInfo,
 } from "../../queries/databases";
-import { DbList } from "./DbList";
-import { copyText } from "./clipboard";
-import { PackagePicker } from "./PackagePicker";
+import { DbSidebar } from "./DbSidebar";
+import { PendingBar, type WritePanel } from "./PendingBar";
+import { ResultFooter } from "./ResultFooter";
 import { SqlConsole } from "./SqlConsole";
-import { TableGrid } from "./TableGrid";
-import { usePaneResize } from "../../lib/usePaneResize";
-import { clampPaneWidth, resolvePaneWidth } from "../../lib/pane";
-import {
-  DBS_WIDTH_BOUNDS,
-  DEFAULT_DBS_WIDTH,
-  clampDockHeight,
-  defaultDockHeight,
-  type DbLayout,
-} from "./layout";
+import { ResultBody } from "./ResultBody";
+import { TablesTree } from "./TablesTree";
+import { useDbExports } from "./useDbExports";
+import { useDbLayout } from "./useDbLayout";
+import { DEFAULT_DBS_WIDTH } from "./layout";
 import {
   activeTab,
   addTab,
@@ -79,20 +49,13 @@ import {
 } from "./tabResults";
 import {
   filterTables,
-  formatPulledAt,
-  formatRowCount,
-  joinExportPath,
   prefillQuery,
   pushHistory,
-  queryResultToPage,
   snapshotKey,
   sortDatabases,
 } from "./dbdisplay";
 import {
   deriveTotal,
-  exportBaseName,
-  formatCsv,
-  formatMarkdownTable,
   isEditableResult,
   isPageableQuery,
   pageLabel,
@@ -110,11 +73,7 @@ import {
   type PendingWrite,
 } from "./writes";
 
-type WritePanel = "none" | "history" | "apply";
-
 const TABLE_FILTER_THRESHOLD = 8;
-
-function noop() {}
 
 export function DatabasesView() {
   const [serial, setSerial] = useState("");
@@ -122,8 +81,6 @@ export function DatabasesView() {
   const [selectedDb, setSelectedDb] = useState<string | null>(null);
   const [snapshots, setSnapshots] = useState<Record<string, SnapshotInfo>>({});
   const [pullError, setPullError] = useState<string | null>(null);
-  const [exporting, setExporting] = useState(false);
-  const [exportingResult, setExportingResult] = useState(false);
   const [sqlOpen, setSqlOpen] = useState(false);
   const [sqlTabs, setSqlTabs] = useState<SqlTabs>(loadSqlTabs);
   const [sqlHistory, setSqlHistory] = useState<string[]>(loadSqlHistory);
@@ -135,12 +92,6 @@ export function DatabasesView() {
   const [writePanel, setWritePanel] = useState<WritePanel>("none");
   const [tableFilter, setTableFilter] = useState("");
   const runIdRef = useRef(0);
-  const [layout, setLayout] = useState<DbLayout>(loadDbLayout);
-  const columnRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    saveDbLayout(layout);
-  }, [layout]);
 
   useEffect(() => {
     saveSqlTabs(sqlTabs);
@@ -158,24 +109,8 @@ export function DatabasesView() {
   const activeTabId = sqlTabs.activeId;
   const current = tabResultFor(tabResults, activeTabId);
   const { result, error: queryError, lastRunSql, page, total, activeTable } = current;
-
-  const dbsResize = usePaneResize({
-    grow: "right",
-    getSize: () => layout.dbsWidth,
-    clamp: (w) => clampPaneWidth(w, DBS_WIDTH_BOUNDS),
-    onResized: (w) => setLayout((l) => ({ ...l, dbsWidth: w })),
-  });
-  const containerHeight = () => columnRef.current?.clientHeight ?? 600;
-  const dockResize = usePaneResize({
-    grow: "down",
-    getSize: () => layout.sqlDockHeight ?? defaultDockHeight(containerHeight()),
-    clamp: (h) => clampDockHeight(h, containerHeight()),
-    onResized: (h) => setLayout((l) => ({ ...l, sqlDockHeight: h })),
-  });
-  const dockHeight = clampDockHeight(
-    layout.sqlDockHeight ?? defaultDockHeight(containerHeight()),
-    containerHeight(),
-  );
+  const { exporting, exportingResult, onCopyResult, onExportResult, onRevealDb, onExport } =
+    useDbExports({ serial, pkg, selectedDb, result });
 
   const packagesQ = useAppPackagesQuery(serial, isTauri && serial !== "");
   const dbsQ = useAppDatabasesQuery(serial, pkg ?? "", isTauri && serial !== "" && pkg != null);
@@ -206,6 +141,9 @@ export function DatabasesView() {
   const visibleTables = useMemo(() => filterTables(tables, tableFilter), [tables, tableFilter]);
   const tableFilterActive = tableFilter.trim() !== "";
   const tablesError = qError(tablesQ.error);
+
+  const { layout, setLayout, columnRef, dbsResize, dockResize, dockHeight } =
+    useDbLayout(viewerReady);
 
   useEffect(() => {
     setPkg(null);
@@ -242,14 +180,6 @@ export function DatabasesView() {
     if (!viewerReady) return;
     setSqlOpen(true);
   }, [viewerReady]);
-
-  useLayoutEffect(() => {
-    if (columnRef.current == null || layout.sqlDockHeight == null) return;
-    const clamped = clampDockHeight(layout.sqlDockHeight, containerHeight());
-    if (clamped !== layout.sqlDockHeight) {
-      setLayout((l) => ({ ...l, sqlDockHeight: clamped }));
-    }
-  }, [layout.sqlDockHeight, viewerReady]);
 
   function storeSnapshot(dev: string, app: string, name: string, info: SnapshotInfo) {
     setSnapshots((cur) => ({ ...cur, [snapshotKey(dev, app, name)]: info }));
@@ -477,72 +407,6 @@ export function DatabasesView() {
     onTableClick(activeTable, true);
   }
 
-  async function onCopyResult() {
-    if (result == null) return;
-    const markdown = formatMarkdownTable(result.columns, result.rows);
-    if (await copyText(markdown)) {
-      toast(`Copied ${formatRowCount(result.rows.length)} rows as Markdown`);
-    } else {
-      toast("Copy failed: clipboard unavailable", "danger");
-    }
-  }
-
-  async function onExportResult() {
-    if (result == null || exportingResult) return;
-    setExportingResult(true);
-    try {
-      const { save } = await import("@tauri-apps/plugin-dialog");
-      const dest = await save({
-        filters: [
-          { name: "Markdown", extensions: ["md"] },
-          { name: "CSV", extensions: ["csv"] },
-        ],
-        defaultPath: exportBaseName(),
-      });
-      if (typeof dest !== "string") return;
-      const content = dest.toLowerCase().endsWith(".csv")
-        ? formatCsv(result.columns, result.rows)
-        : formatMarkdownTable(result.columns, result.rows);
-      await invoke("export_query_text", { destPath: dest, content });
-      toast(`Exported to ${dest}`);
-    } catch (e) {
-      toast(qError(e) ?? String(e), "danger");
-    } finally {
-      setExportingResult(false);
-    }
-  }
-
-  async function onRevealDb(name: string) {
-    if (serial === "" || pkg == null) return;
-    try {
-      await invoke("reveal_snapshot", { serial, package: pkg, dbName: name });
-    } catch (e) {
-      toast(qError(e) ?? String(e), "danger");
-    }
-  }
-
-  async function onExport() {
-    if (serial === "" || pkg == null || selectedDb == null || exporting) return;
-    setExporting(true);
-    try {
-      const { open } = await import("@tauri-apps/plugin-dialog");
-      const dir = await open({ directory: true, title: `Export ${selectedDb} to folder` });
-      if (typeof dir !== "string") return;
-      const dest = joinExportPath(dir, selectedDb);
-      await invoke("export_snapshot", {
-        serial,
-        package: pkg,
-        dbName: selectedDb,
-        destPath: dest,
-      });
-      toast(`Exported to ${dest}`);
-    } catch (e) {
-      toast(qError(e) ?? String(e), "danger");
-    } finally {
-      setExporting(false);
-    }
-  }
-
   if (!isTauri) {
     return (
       <div className="panel h-full">
@@ -575,365 +439,70 @@ export function DatabasesView() {
   const pagerOnLastPage =
     total != null ? (page + 1) * QUERY_PAGE_SIZE >= total : result == null || !result.truncated;
 
+
   const showTableFilter = tables.length > TABLE_FILTER_THRESHOLD || tableFilterActive;
-  const pendingCount = pendingWrites.length;
 
   const tablesTree = viewerReady ? (
-    <div className="flex flex-col gap-px pb-1">
-      {showTableFilter && (
-        <div className="py-1 pl-6 pr-1">
-          <input
-            value={tableFilter}
-            onChange={(e) => setTableFilter(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && visibleTables.length > 0) {
-                onTableClick(visibleTables[0].name);
-              }
-              if (e.key === "Escape") setTableFilter("");
-            }}
-            placeholder={`Filter ${formatRowCount(tables.length)} tables`}
-            aria-label="Filter tables"
-            className="focus-ring h-7 w-full rounded-[var(--radius-md)] border border-line bg-surface-2 px-2 font-mono text-[11px] text-txt transition-colors placeholder:text-muted/60 focus:border-accent"
-          />
-        </div>
-      )}
-      {tablesError != null && (
-        <div className="pl-6">
-          <ErrorBox message={tablesError} compact />
-        </div>
-      )}
-      {tablesError == null && tablesQ.isPending && (
-        <p className="flex items-center gap-2 py-1.5 pl-6 text-[11px] text-muted">
-          <Loader2 size={12} className="animate-spin" /> Loading tables…
-        </p>
-      )}
-      {tablesError == null && !tablesQ.isPending && tables.length === 0 && (
-        <p className="py-1.5 pl-6 text-[11px] text-muted">No tables in this database.</p>
-      )}
-      {tableFilterActive && visibleTables.length === 0 && (
-        <p className="py-1.5 pl-6 text-[11px] text-muted">
-          No tables match “{tableFilter.trim()}”.
-        </p>
-      )}
-      {visibleTables.map((t) => (
-        <button
-          key={t.name}
-          type="button"
-          onClick={() => onTableClick(t.name)}
-          title={prefillQuery(t.name, editMode)}
-          aria-current={activeTable === t.name ? "true" : undefined}
-          className={clsx(
-            "focus-ring flex h-[30px] w-full items-center gap-2 rounded-[var(--radius-md)] pl-6 pr-2.5 text-left text-[12px] transition-colors",
-            activeTable === t.name
-              ? "bg-accent/12 text-txt"
-              : "text-muted hover:bg-surface-2 hover:text-txt",
-          )}
-        >
-          <span className="min-w-0 flex-1 truncate">{t.name}</span>
-          <span className="shrink-0 font-mono text-[10px] tabular-nums text-muted">
-            {formatRowCount(t.row_count)}
-          </span>
-        </button>
-      ))}
-    </div>
+    <TablesTree
+      tables={tables}
+      visibleTables={visibleTables}
+      tableFilter={tableFilter}
+      onFilterChange={setTableFilter}
+      showTableFilter={showTableFilter}
+      tableFilterActive={tableFilterActive}
+      tablesError={tablesError}
+      tablesPending={tablesQ.isPending}
+      activeTable={activeTable}
+      editMode={editMode}
+      onTableClick={onTableClick}
+    />
   ) : null;
 
-  const leftPanel = layout.dbsCollapsed ? (
-    <aside
-      className="panel flex shrink-0 flex-col items-center gap-2 py-2"
-      style={{
-        width: resolvePaneWidth({
-          collapsed: true,
-          width: layout.dbsWidth,
-          bounds: DBS_WIDTH_BOUNDS,
-        }),
+  const leftPanel = (
+    <DbSidebar
+      layout={layout}
+      setLayout={setLayout}
+      dbs={dbs}
+      serial={serial}
+      onSelectSerial={setSerial}
+      pkg={pkg}
+      onSelectPkg={setPkg}
+      apps={apps}
+      packagesPending={packagesQ.isPending}
+      refreshing={refreshing}
+      pulling={pull.isPending}
+      onRepull={() => {
+        void invalidateAll();
+        if (selectedDb != null && activeSnapshot != null) void openDb(selectedDb);
       }}
+      dbsError={dbsError}
+      dbsLoading={dbsLoading}
+      onRetryDbs={() => void dbsQ.refetch()}
+      selectedDb={selectedDb}
+      activeSnapshot={activeSnapshot}
+      snapshots={snapshots}
+      onOpenDb={(name) => void openDb(name)}
+      onDeleteSnapshot={(name) => void onDeleteSnapshot(name)}
+      onRevealSnapshot={(name) => void onRevealDb(name)}
     >
-      <Button
-        variant="ghost"
-        size="icon"
-        onClick={() => setLayout((l) => ({ ...l, dbsCollapsed: false }))}
-        title="Expand the databases sidebar"
-        aria-label="Expand databases sidebar"
-      >
-        <ChevronRight size={14} />
-      </Button>
-      <span className="font-mono text-[10px] tabular-nums text-muted">{dbs.length}</span>
-    </aside>
-  ) : (
-    <aside
-      className="panel flex shrink-0 flex-col"
-      style={{
-        width: resolvePaneWidth({
-          collapsed: false,
-          width: layout.dbsWidth,
-          bounds: DBS_WIDTH_BOUNDS,
-        }),
-      }}
-    >
-      <div className="flex shrink-0 flex-col gap-1.5 px-2.5 pb-1.5 pt-2.5">
-        <div className="flex min-w-0 items-center gap-1">
-          <div className="min-w-0 flex-1">
-            <DevicePicker serial={serial} onSelect={setSerial} />
-          </div>
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={() => setLayout((l) => ({ ...l, dbsCollapsed: true }))}
-            title="Collapse the databases sidebar"
-            aria-label="Collapse databases sidebar"
-          >
-            <ChevronLeft size={14} />
-          </Button>
-        </div>
-        <div className="flex min-w-0 items-center gap-1">
-          <div className="min-w-0 flex-1" title={pkg ?? undefined}>
-            <PackagePicker
-              pkg={pkg}
-              apps={apps}
-              loading={packagesQ.isPending}
-              disabled={serial === ""}
-              onSelect={setPkg}
-            />
-          </div>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => {
-              void invalidateAll();
-              if (selectedDb != null && activeSnapshot != null) void openDb(selectedDb);
-            }}
-            disabled={pkg == null || refreshing || pull.isPending}
-            title="Refetch the lists and re-pull the selected database snapshot"
-            aria-label="Refetch the lists and re-pull the selected database snapshot"
-          >
-            <RefreshCw size={13} className={refreshing || pull.isPending ? "animate-spin" : ""} />
-            Re-pull
-          </Button>
-        </div>
-      </div>
-      <div className="min-h-0 flex-1 overflow-y-auto px-1.5 pb-1.5">
-        {pkg != null && dbsError != null && (
-          <div className="flex flex-col gap-2 p-1">
-            <ErrorBox message={dbsError} compact />
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => void dbsQ.refetch()}
-              className="self-start"
-            >
-              Retry
-            </Button>
-          </div>
-        )}
-        {pkg != null && dbsError == null && dbsLoading && (
-          <div className="flex flex-col gap-1 p-1">
-            {[0, 1, 2].map((i) => (
-              <div key={i} className="h-[30px] animate-pulse rounded-[var(--radius-md)] bg-surface-2/60" />
-            ))}
-          </div>
-        )}
-        {pkg != null && dbsError == null && !dbsLoading && dbs.length === 0 && (
-          <EmptyState
-            title="No database files found"
-            hint={`Nothing readable under /data/data/${pkg}/databases`}
-          />
-        )}
-        {pkg != null && dbs.length > 0 && (
-          <DbList
-            dbs={dbs}
-            serial={serial}
-            pkg={pkg}
-            selected={selectedDb}
-            pulling={pull.isPending}
-            snapshots={snapshots}
-            onSelect={(name) => void openDb(name)}
-            onDeleteSnapshot={(name) => void onDeleteSnapshot(name)}
-            onRevealSnapshot={(name) => void onRevealDb(name)}
-          >
-            {tablesTree}
-          </DbList>
-        )}
-      </div>
-      {pkg != null && (
-        <p
-          className="shrink-0 border-t border-line/60 px-3.5 py-2.5 text-[11px] leading-relaxed text-muted"
-          title={activeSnapshot?.local_path}
-        >
-          {activeSnapshot != null
-            ? `Snapshot pulled at ${formatPulledAt(activeSnapshot.pulled_at_epoch_ms)}. The device file is never modified until you push.`
-            : "Snapshots are read-only copies pulled on demand. The device file is never modified until you push."}
-        </p>
-      )}
-    </aside>
-  );
-
-  const exportItems = [
-    {
-      key: "copy",
-      label: "Copy as Markdown",
-      icon: Copy,
-      disabled: tabRunning || result == null || result.rows.length === 0,
-      onSelect: () => void onCopyResult(),
-    },
-    {
-      key: "results",
-      label: "Export results…",
-      icon: FileDown,
-      disabled: tabRunning || exportingResult || result == null,
-      onSelect: () => void onExportResult(),
-    },
-    {
-      key: "snapshot",
-      label: "Export snapshot file…",
-      icon: HardDriveDownload,
-      disabled: exporting,
-      onSelect: () => void onExport(),
-    },
-  ];
-
-  const pendingList = (
-    <ul className="flex max-h-48 flex-col gap-1 overflow-y-auto">
-      {pendingWrites.map((w, i) => (
-        <li key={`${w.at}-${i}`} className="flex items-baseline gap-2 font-mono text-[11px]">
-          <span className="shrink-0 tabular-nums text-muted">
-            {formatRowCount(w.changes)} change{w.changes === 1 ? "" : "s"}
-          </span>
-          <span className="min-w-0 break-all text-txt/90">{w.sql}</span>
-        </li>
-      ))}
-    </ul>
+      {tablesTree}
+    </DbSidebar>
   );
 
   const pendingBar = snapshotDirty ? (
-    <div className="pointer-events-none absolute inset-x-0 bottom-3 z-20 flex justify-center px-3">
-      <div className="pointer-events-auto relative flex max-w-full flex-col items-center">
-        {writePanel === "history" && (
-          <section className="anim-pop-in absolute bottom-full mb-2 w-[min(560px,90vw)] rounded-[var(--radius-lg)] border border-line bg-surface-2 p-3 shadow-[var(--shadow-3)]">
-            <header className="mb-1.5 flex items-center gap-2">
-              <span className="text-[11px] font-medium text-muted">Applied to snapshot</span>
-              <span className="ml-auto flex items-center gap-1">
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => setPendingWrites(clearPending())}
-                  disabled={pendingCount === 0}
-                  title="Clear this list only; statements already applied to the snapshot stay applied"
-                >
-                  Clear
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  onClick={() => setWritePanel("none")}
-                  title="Close the statement list"
-                  aria-label="Close statement list"
-                >
-                  <X size={14} />
-                </Button>
-              </span>
-            </header>
-            {pendingCount > 0 ? (
-              pendingList
-            ) : (
-              <p className="text-[11px] text-muted">
-                History is empty; the snapshot still contains any writes you applied.
-              </p>
-            )}
-          </section>
-        )}
-        {writePanel === "apply" && (
-          <section className="anim-pop-in absolute bottom-full mb-2 w-[min(520px,90vw)] rounded-[var(--radius-lg)] border border-line bg-surface-2 p-3 shadow-[var(--shadow-3)]">
-            <header className="flex items-center gap-2">
-              <span className="text-[11px] font-medium text-txt">Push to device</span>
-              <Button
-                variant="ghost"
-                size="icon"
-                onClick={() => setWritePanel("none")}
-                title="Close without pushing"
-                aria-label="Close apply panel"
-                className="ml-auto"
-              >
-                <X size={14} />
-              </Button>
-            </header>
-            <p className="mt-1 text-[11px] leading-relaxed text-muted">
-              Pushes the local snapshot of{" "}
-              <span className="font-mono text-txt/90">{selectedDb}</span> to{" "}
-              <span className="font-mono text-txt/90">{pkg}</span> on{" "}
-              <span className="font-mono text-txt/90">{serial}</span>. This{" "}
-              <span className="text-warn">force-stops {pkg}</span> before pushing and removes its
-              -wal and -shm files.
-            </p>
-            <div className="mt-2.5 flex items-center justify-end gap-1.5">
-              <Button variant="ghost" size="sm" onClick={() => setWritePanel("none")}>
-                Cancel
-              </Button>
-              <Button
-                variant="primary"
-                size="sm"
-                onClick={() => void onApplyToDevice()}
-                disabled={applyToDevice.isPending || pull.isPending}
-              >
-                {applyToDevice.isPending ? (
-                  <Loader2 size={14} className="animate-spin" />
-                ) : (
-                  <Upload size={14} />
-                )}
-                Push to device
-              </Button>
-            </div>
-          </section>
-        )}
-        <div
-          role="status"
-          className="flex items-center gap-1.5 rounded-[var(--radius-lg)] border border-line bg-surface-2 py-1.5 pl-3.5 pr-1.5 shadow-[var(--shadow-3)]"
-        >
-          <span className="mr-1 whitespace-nowrap text-[12px]">
-            <span className="font-semibold text-txt">
-              {pendingCount > 0
-                ? `${formatRowCount(pendingCount)} pending change${pendingCount === 1 ? "" : "s"}`
-                : "Unpushed changes"}
-            </span>{" "}
-            <span className="text-muted">in the snapshot</span>
-          </span>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => setWritePanel(writePanel === "history" ? "none" : "history")}
-            aria-pressed={writePanel === "history"}
-            title="Statements applied to the local snapshot since the last apply or revert"
-          >
-            Review
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => void onRevert()}
-            disabled={pull.isPending}
-            title="Discard local changes and re-pull the snapshot from the device"
-          >
-            <RotateCcw size={13} className={pull.isPending ? "animate-spin" : ""} />
-            Revert
-          </Button>
-          <Button
-            variant="primary"
-            size="sm"
-            onClick={() => setWritePanel(writePanel === "apply" ? "none" : "apply")}
-            disabled={applyToDevice.isPending || pull.isPending}
-            aria-expanded={writePanel === "apply"}
-            title="Push the local snapshot to the device (force-stops the app first)"
-          >
-            {applyToDevice.isPending ? (
-              <Loader2 size={14} className="animate-spin" />
-            ) : (
-              <Upload size={14} />
-            )}
-            Push to device
-          </Button>
-        </div>
-      </div>
-    </div>
+    <PendingBar
+      writePanel={writePanel}
+      setWritePanel={setWritePanel}
+      pendingWrites={pendingWrites}
+      onClearPending={() => setPendingWrites(clearPending())}
+      selectedDb={selectedDb}
+      pkg={pkg}
+      serial={serial}
+      applying={applyToDevice.isPending}
+      pulling={pull.isPending}
+      onRevert={() => void onRevert()}
+      onApplyToDevice={() => void onApplyToDevice()}
+    />
   ) : null;
 
   const viewer = (
@@ -967,124 +536,39 @@ export function DatabasesView() {
         }
       />
       <div className="relative min-h-0 flex-1">
-        {queryError != null ? (
-          <div className="p-3">
-            <ErrorBox message={queryError} />
-          </div>
-        ) : tabRunning ? (
-          <div className="flex h-full items-center justify-center">
-            <Loader2 size={16} className="animate-spin text-accent" />
-          </div>
-        ) : result == null ? (
-          <EmptyState
-            icon={<Database size={20} />}
-            title="Run a query to see results"
-            hint={`Type SQL above or click a table in the sidebar · ${selectedDb}`}
-          />
-        ) : result.rows.length === 0 ? (
-          <EmptyState title="No rows" hint="The query ran successfully and returned nothing" />
-        ) : (
-          <TableGrid
-            page={queryResultToPage(result)}
-            offsetBase={page * QUERY_PAGE_SIZE}
-            editing={editMode && activeTable != null}
-            onCommitCell={(col, value, rowid) => void commitCellEdit(col, value, rowid)}
-            onDeleteRow={(rowid) => void onDeleteRow(rowid)}
-            copyText={copyText}
-          />
-        )}
+        <ResultBody
+          queryError={queryError}
+          tabRunning={tabRunning}
+          result={result}
+          selectedDb={selectedDb}
+          page={page}
+          editing={editMode && activeTable != null}
+          onCommitCell={(col, value, rowid) => void commitCellEdit(col, value, rowid)}
+          onDeleteRow={(rowid) => void onDeleteRow(rowid)}
+        />
         {pendingBar}
       </div>
-      <footer className="flex min-w-0 shrink-0 items-center gap-2 border-t border-line/60 px-3 py-1.5 text-[11px] text-muted">
-        {pagerVisible && (
-          <span className="flex shrink-0 items-center gap-1.5">
-            <span className="font-mono tabular-nums text-txt/80">
-              {pageLabel(pagerFrom, pagerTo, total)}
-            </span>
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => void runPage(page - 1)}
-              disabled={page === 0 || busy}
-              title="Previous page"
-              aria-label="Previous page"
-            >
-              Previous
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => void runPage(page + 1)}
-              disabled={pagerOnLastPage || busy}
-              title="Next page"
-              aria-label="Next page"
-            >
-              Next
-            </Button>
-          </span>
-        )}
-        <span className="shrink-0 whitespace-nowrap font-mono">{summaryText}</span>
-        {lastMutation != null && !busy && (
-          <span
-            title={`Applied to the local snapshot; the grid keeps the previous query result:\n${lastMutation.changes} change${lastMutation.changes === 1 ? "" : "s"} · ${lastMutation.elapsed_ms} ms`}
-            className="min-w-0 truncate font-mono"
-          >
-            {formatRowCount(lastMutation.changes)} row{lastMutation.changes === 1 ? "" : "s"}{" "}
-            changed · {lastMutation.elapsed_ms} ms
-          </span>
-        )}
-        {!tabRunning && queryError == null && result?.truncated && (
-          <span
-            title="The result was capped at 500 rows — narrow it with WHERE or LIMIT"
-            className="shrink-0 rounded-[var(--radius-sm)] bg-warn/12 px-1.5 py-px text-[10px] font-medium text-warn"
-          >
-            truncated
-          </span>
-        )}
-        <span className="ml-auto flex min-w-0 items-center justify-end gap-1.5">
-          {!tabRunning && editMode && gridEditable && (
-            <span className="min-w-0 truncate">Double-click or right-click a cell to edit</span>
-          )}
-          {!tabRunning && editMode && !gridEditable && result != null && (
-            <span
-              className="min-w-0 truncate"
-              title="Results of custom queries are read-only — click a table in the sidebar to edit its rows"
-            >
-              Results of custom queries are read-only — click a table in the sidebar to edit its
-              rows
-            </span>
-          )}
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={onToggleEditMode}
-            aria-pressed={editMode}
-            title="Edit mode: writes apply to the local snapshot, then Apply to device pushes them"
-            className={clsx("shrink-0", editMode && "bg-danger/10! text-danger! hover:text-danger!")}
-          >
-            <Pencil size={13} /> Edit
-          </Button>
-          <Menu
-            items={exportItems}
-            onClose={noop}
-            width={220}
-            trigger={(props) => (
-              <Button
-                {...props}
-                variant="ghost"
-                size="sm"
-                title="Copy or export the result, or export the snapshot file"
-              >
-                {exportingResult || exporting ? (
-                  <Loader2 size={13} className="animate-spin" />
-                ) : null}
-                Export
-                <ChevronDown size={12} />
-              </Button>
-            )}
-          />
-        </span>
-      </footer>
+      <ResultFooter
+        pagerVisible={pagerVisible}
+        pagerText={pageLabel(pagerFrom, pagerTo, total)}
+        page={page}
+        busy={busy}
+        pagerOnLastPage={pagerOnLastPage}
+        onPage={(next) => void runPage(next)}
+        summaryText={summaryText}
+        lastMutation={lastMutation}
+        tabRunning={tabRunning}
+        queryError={queryError}
+        result={result}
+        editMode={editMode}
+        gridEditable={gridEditable}
+        onToggleEditMode={onToggleEditMode}
+        exporting={exporting}
+        exportingResult={exportingResult}
+        onCopyResult={() => void onCopyResult()}
+        onExportResult={() => void onExportResult()}
+        onExport={() => void onExport()}
+      />
     </div>
   );
 
