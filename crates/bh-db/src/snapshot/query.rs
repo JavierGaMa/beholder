@@ -3,21 +3,66 @@ use crate::types::{DbError, MutationResult, QueryResult};
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::Connection;
 use serde_json::Value;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-pub const QUERY_ROW_CAP: usize = 500;
-
-fn starts_with_select_keyword(sql: &str) -> bool {
-    let bytes = sql.as_bytes();
-    bytes.len() >= 6
-        && bytes[..6].eq_ignore_ascii_case(b"select")
-        && (bytes.len() == 6 || !(bytes[6].is_ascii_alphanumeric() || bytes[6] == b'_'))
+fn with_deadline<T>(
+    conn: &Connection,
+    deadline: Duration,
+    label: &str,
+    f: impl FnOnce() -> Result<T, DbError>,
+) -> Result<T, DbError> {
+    let end = Instant::now() + deadline;
+    let fired = Arc::new(AtomicBool::new(false));
+    let flag = fired.clone();
+    conn.progress_handler(
+        1000,
+        Some(move || {
+            if Instant::now() >= end {
+                flag.store(true, Ordering::SeqCst);
+                true
+            } else {
+                false
+            }
+        }),
+    );
+    let result = f();
+    conn.progress_handler(0, None::<fn() -> bool>);
+    match result {
+        Err(_) if fired.load(Ordering::SeqCst) => Err(DbError::Other(format!(
+            "{label}: statement exceeded the {} ms deadline and was interrupted",
+            deadline.as_millis()
+        ))),
+        other => other,
+    }
 }
 
-fn first_word(sql: &str) -> &str {
-    sql.split_whitespace()
-        .next()
-        .unwrap_or("")
-        .trim_end_matches(|c: char| !c.is_alphanumeric() && c != '_')
+pub const QUERY_ROW_CAP: usize = 500;
+pub const QUERY_DEADLINE: Duration = Duration::from_secs(5);
+
+fn leading_word(sql: &str) -> &str {
+    let mut rest = sql;
+    loop {
+        rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == '(');
+        if let Some(after) = rest.strip_prefix("--") {
+            rest = after.split_once('\n').map_or("", |(_, tail)| tail);
+        } else if let Some(after) = rest.strip_prefix("/*") {
+            rest = after.split_once("*/").map_or("", |(_, tail)| tail);
+        } else {
+            break;
+        }
+    }
+    let end = rest
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .unwrap_or(rest.len());
+    &rest[..end]
+}
+
+fn is_read_keyword(word: &str) -> bool {
+    ["select", "with", "values"]
+        .iter()
+        .any(|k| word.eq_ignore_ascii_case(k))
 }
 
 fn read_only_authorizer(ctx: AuthContext<'_>) -> Authorization {
@@ -31,6 +76,20 @@ fn read_only_authorizer(ctx: AuthContext<'_>) -> Authorization {
 }
 
 pub fn run_query(conn: &Connection, sql: &str) -> Result<QueryResult, DbError> {
+    run_query_with_deadline(conn, sql, QUERY_DEADLINE)
+}
+
+fn run_query_with_deadline(
+    conn: &Connection,
+    sql: &str,
+    deadline: Duration,
+) -> Result<QueryResult, DbError> {
+    with_deadline(conn, deadline, "read-only console", || {
+        run_query_inner(conn, sql)
+    })
+}
+
+fn run_query_inner(conn: &Connection, sql: &str) -> Result<QueryResult, DbError> {
     let started = std::time::Instant::now();
     let trimmed = sql.trim();
     if trimmed.is_empty() {
@@ -38,14 +97,21 @@ pub fn run_query(conn: &Connection, sql: &str) -> Result<QueryResult, DbError> {
             "read-only console: statement is empty; only SELECT statements are allowed".into(),
         ));
     }
-    if !starts_with_select_keyword(trimmed) {
+    let word = leading_word(trimmed);
+    if !is_read_keyword(word) {
         return Err(DbError::Other(format!(
-            "read-only console: only SELECT statements are allowed; rejected '{}'",
-            first_word(trimmed)
+            "read-only console: only SELECT statements are allowed; rejected '{word}'"
         )));
     }
     conn.authorizer(Some(read_only_authorizer));
-    let prepared = conn.prepare(trimmed);
+    let wrapped;
+    let text = if trimmed.starts_with('(') {
+        wrapped = format!("SELECT * FROM {trimmed}");
+        wrapped.as_str()
+    } else {
+        trimmed
+    };
+    let prepared = conn.prepare(text);
     conn.authorizer(None::<fn(AuthContext<'_>) -> Authorization>);
     let mut stmt = prepared.map_err(|e| {
         DbError::Other(format!("read-only console: prepare rejected the statement: {e}"))
@@ -93,6 +159,18 @@ pub fn run_query(conn: &Connection, sql: &str) -> Result<QueryResult, DbError> {
 }
 
 pub fn run_mutation(conn: &Connection, sql: &str) -> Result<MutationResult, DbError> {
+    run_mutation_with_deadline(conn, sql, QUERY_DEADLINE)
+}
+
+fn run_mutation_with_deadline(
+    conn: &Connection,
+    sql: &str,
+    deadline: Duration,
+) -> Result<MutationResult, DbError> {
+    with_deadline(conn, deadline, "edit mode", || run_mutation_inner(conn, sql))
+}
+
+fn run_mutation_inner(conn: &Connection, sql: &str) -> Result<MutationResult, DbError> {
     let started = std::time::Instant::now();
     let trimmed = sql.trim();
     if trimmed.is_empty() {
@@ -291,6 +369,68 @@ mod tests {
         assert_eq!(res.rows[0][0], 1);
         let res = run_query(&conn, "  \n\t SELECT * FROM users LIMIT 2").unwrap();
         assert_eq!(res.row_count, 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn run_query_accepts_with_comments_parens_and_values() {
+        let (dir, conn) = users_db("q-forms");
+        for sql in [
+            "WITH c AS (SELECT 1 AS x) SELECT * FROM c",
+            "-- note\nSELECT 1",
+            "/* c */ SELECT 1",
+            "(SELECT 1)",
+            "VALUES (1)",
+        ] {
+            let res = run_query(&conn, sql).unwrap_or_else(|e| panic!("sql {sql:?}: {e}"));
+            assert_eq!(res.row_count, 1, "sql {sql:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn run_query_still_rejects_writes_behind_with_and_comments() {
+        let (dir, conn) = users_db("q-forms-write");
+        for sql in [
+            "WITH x AS (SELECT 1) DELETE FROM users",
+            "WITH x AS (SELECT 1) INSERT INTO users VALUES (99, 'a', NULL)",
+            "/* c */ DELETE FROM users",
+            "-- c\nUPDATE users SET name = 'z'",
+        ] {
+            let err = run_query(&conn, sql).unwrap_err();
+            assert!(matches!(err, DbError::Other(ref m) if m.contains("read-only console")), "sql {sql:?}");
+        }
+        assert_eq!(user_count(&conn), 6);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn run_query_interrupts_runaway_recursion_after_deadline() {
+        let (dir, conn) = users_db("q-deadline");
+        let started = Instant::now();
+        let err = run_query_with_deadline(
+            &conn,
+            "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c) SELECT count(*) FROM c",
+            Duration::from_millis(200),
+        )
+        .unwrap_err();
+        assert!(matches!(err, DbError::Other(ref m) if m.contains("deadline")), "{err:?}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(run_query(&conn, "select 1").unwrap().row_count, 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn run_mutation_interrupts_runaway_statement_after_deadline() {
+        let (dir, conn) = users_db("m-deadline");
+        let err = run_mutation_with_deadline(
+            &conn,
+            "UPDATE users SET id = (WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c) SELECT count(*) FROM c)",
+            Duration::from_millis(200),
+        )
+        .unwrap_err();
+        assert!(matches!(err, DbError::Other(ref m) if m.contains("deadline")), "{err:?}");
+        assert_eq!(user_count(&conn), 6);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
