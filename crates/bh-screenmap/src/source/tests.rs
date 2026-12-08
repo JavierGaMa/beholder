@@ -183,3 +183,29 @@ fn declared_screens_complete_the_observed_map() {
     assert_eq!(map.screens[1].navigator.as_deref(), Some("Nav"));
     assert_eq!(map.transitions, vec![Transition { from: "Home".into(), to: "Cart".into(), count: 2, declared: true }]);
 }
+
+#[test]
+fn cyclic_star_barrels_terminate() {
+    let mut files: Vec<(String, String)> = (0..5)
+        .map(|i| {
+            let body = (0..5)
+                .filter(|j| *j != i)
+                .map(|j| format!("export * from './b{j}';\n"))
+                .collect::<String>();
+            (format!("src/b{i}.ts"), body)
+        })
+        .collect();
+    files.push((
+        "src/Nav.tsx".into(),
+        "import { NOPE } from './b0';\nexport const N = () => <S.Screen name={NOPE.X} />;".into(),
+    ));
+    let refs: Vec<(&str, &str)> = files.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+    let project = Project::new("cycle", &refs);
+    let root = project.0.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        tx.send(read_project(&root).unwrap().screens.len()).ok();
+    });
+    let count = rx.recv_timeout(std::time::Duration::from_secs(5)).expect("export * resolution did not terminate");
+    assert_eq!(count, 0);
+}
