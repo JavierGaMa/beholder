@@ -7,8 +7,8 @@ import { EmptyState } from "../../components/ui/primitives";
 import { toast } from "../../components/ui/toast";
 import { invoke, pickScreenMapDestination } from "../../lib/tauri";
 import { qError } from "../../lib/query";
-import { useScreenMap } from "../../queries/screenmap";
-import { layoutScreenMap, NODE_HEIGHT, NODE_WIDTH } from "./layout";
+import { useScreenMap, useScreenshot } from "../../queries/screenmap";
+import { layoutScreenMap, NODE_HEIGHT, NODE_WIDTH, SHOT_HEIGHT } from "./layout";
 import { saveScreenMap } from "./save";
 import type { Screen, ScreenMap } from "./types";
 
@@ -53,6 +53,49 @@ export function ScreenDetails({ screen }: { screen: Screen }) {
   );
 }
 
+function ScreenNode({
+  app,
+  screen,
+  x,
+  y,
+  selected,
+  onSelect,
+}: {
+  app: string;
+  screen: Screen;
+  x: number;
+  y: number;
+  selected: boolean;
+  onSelect: (name: string) => void;
+}) {
+  const shot = useScreenshot(app, screen.name, screen.visits).data;
+  return (
+    <button
+      type="button"
+      aria-label={`${screen.name}, ${visitsLabel(screen)}`}
+      aria-pressed={selected}
+      title={screen.name}
+      onClick={() => onSelect(screen.name)}
+      className={clsx(
+        "press focus-ring absolute flex flex-col overflow-hidden rounded-[8px] border text-left",
+        screen.visits === 0 ? "border-dashed border-muted/60 bg-transparent text-muted" : "border-line bg-surface-2 text-txt",
+        selected && "ring-2 ring-accent",
+      )}
+      style={{ left: x, top: y, width: NODE_WIDTH, height: NODE_HEIGHT }}
+    >
+      <span className="block w-full shrink-0 border-b border-line bg-surface" style={{ height: SHOT_HEIGHT }}>
+        {shot != null && <img src={shot} alt="" className="h-full w-full object-cover object-top" />}
+      </span>
+      <span className="flex w-full flex-1 flex-col justify-center px-2.5">
+        <span className="w-full truncate text-[12px] font-medium">{screen.name}</span>
+        <span className="w-full truncate text-[11px] text-muted">
+          {screen.visits === 0 ? "not visited" : `${plural(screen.visits, "visit")} · ${plural(screen.calls.length, "endpoint")}`}
+        </span>
+      </span>
+    </button>
+  );
+}
+
 function ScreenGraph({
   map,
   selected,
@@ -89,25 +132,15 @@ function ScreenGraph({
           })}
         </svg>
         {layout.nodes.map(({ screen, x, y }) => (
-          <button
+          <ScreenNode
             key={screen.name}
-            type="button"
-            aria-label={`${screen.name}, ${visitsLabel(screen)}`}
-            aria-pressed={selected === screen.name}
-            title={screen.name}
-            onClick={() => onSelect(screen.name)}
-            className={clsx(
-              "press focus-ring absolute flex flex-col justify-center rounded-[8px] border px-2.5 text-left",
-              screen.visits === 0 ? "border-dashed border-muted/60 bg-transparent text-muted" : "border-line bg-surface-2 text-txt",
-              selected === screen.name && "ring-2 ring-accent",
-            )}
-            style={{ left: x, top: y, width: NODE_WIDTH, height: NODE_HEIGHT }}
-          >
-            <span className="w-full truncate text-[12px] font-medium">{screen.name}</span>
-            <span className="w-full truncate text-[11px] text-muted">
-              {screen.visits === 0 ? "not visited" : `${plural(screen.visits, "visit")} · ${plural(screen.calls.length, "endpoint")}`}
-            </span>
-          </button>
+            app={map.app}
+            screen={screen}
+            x={x}
+            y={y}
+            selected={selected === screen.name}
+            onSelect={onSelect}
+          />
         ))}
       </div>
     </div>

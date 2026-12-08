@@ -166,6 +166,7 @@ fn now_ms() -> u64 {
 }
 
 type ScreenmapOptions = Box<dyn Fn() -> bh_screenmap::Options + Send + Sync>;
+type RequestHook = Box<dyn Fn(&bh_core::types::HttpRequest) + Send + Sync>;
 
 const SOURCE_TTL: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -184,6 +185,7 @@ pub struct ScreenMapStatus {
 
 pub struct AgentStore {
     screenmap_options: Mutex<ScreenmapOptions>,
+    request_hook: Mutex<Option<RequestHook>>,
     screenmap_source: Mutex<Option<SourceRead>>,
     pub limits: AgentLimits,
     focus: Mutex<Focus>,
@@ -201,6 +203,7 @@ impl AgentStore {
     pub fn new(limits: AgentLimits) -> Self {
         AgentStore {
             screenmap_options: Mutex::new(Box::new(bh_screenmap::Options::default)),
+            request_hook: Mutex::new(None),
             screenmap_source: Mutex::new(None),
             limits,
             focus: Mutex::new(Focus::default()),
@@ -220,6 +223,10 @@ impl AgentStore {
         options: impl Fn() -> bh_screenmap::Options + Send + Sync + 'static,
     ) {
         *self.screenmap_options.lock().unwrap() = Box::new(options);
+    }
+
+    pub fn set_request_hook(&self, hook: impl Fn(&bh_core::types::HttpRequest) + Send + Sync + 'static) {
+        *self.request_hook.lock().unwrap() = Some(Box::new(hook));
     }
 
     pub fn screenmap(&self) -> bh_screenmap::ScreenMap {
@@ -420,9 +427,15 @@ impl AgentStore {
                 while q.len() > self.limits.ring_requests {
                     q.pop_front();
                 }
-                let mut st = self.session.lock().unwrap();
-                st.count += 1;
-                st.bytes_out += request.body.as_ref().map(|b| b.size as u64).unwrap_or(0);
+                drop(q);
+                {
+                    let mut st = self.session.lock().unwrap();
+                    st.count += 1;
+                    st.bytes_out += request.body.as_ref().map(|b| b.size as u64).unwrap_or(0);
+                }
+                if let Some(hook) = self.request_hook.lock().unwrap().as_ref() {
+                    hook(request);
+                }
             }
             TrafficEvent::ExchangeCompleted { id, response, timing, protocol } => {
                 let mut q = self.exchanges.lock().unwrap();
@@ -635,6 +648,18 @@ mod tests {
             timing: bh_core::types::Timing { ttfb_ms: Some(10), download_ms: Some(5), total_ms: Some(50) },
             protocol: "http/1.1".into(),
         }
+    }
+
+    #[test]
+    fn request_hook_sees_each_started_request() {
+        let s = AgentStore::new(AgentLimits::default());
+        let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let sink = seen.clone();
+        s.set_request_hook(move |request| sink.lock().unwrap().push(request.path.clone()));
+        s.ingest_traffic(&started(1, "/login"));
+        s.ingest_traffic(&completed(1, 200));
+        s.ingest_traffic(&started(2, "/ok"));
+        assert_eq!(*seen.lock().unwrap(), vec!["/login".to_string(), "/ok".to_string()]);
     }
 
     #[test]

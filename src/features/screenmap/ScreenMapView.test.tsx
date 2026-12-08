@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ScreenMap } from "./types";
 import { ScreenDetails, ScreenMapView } from "./ScreenMapView";
-import { screenmapQueryKey } from "../../queries/screenmap";
+import { screenmapQueryKey, screenshotQueryKey } from "../../queries/screenmap";
 import { defaultFileName, saveScreenMap } from "./save";
 
 const map: ScreenMap = {
@@ -22,9 +22,12 @@ const map: ScreenMap = {
   transitions: [{ from: "HOME", to: "SETTINGS", count: 0, declared: true }],
 };
 
-function render(data: ScreenMap, projectError: string | null = null): string {
+function render(data: ScreenMap, projectError: string | null = null, shots: Record<string, string> = {}): string {
   const client = new QueryClient();
   client.setQueryData(screenmapQueryKey, { map: data, projectError });
+  for (const screen of data.screens) {
+    if (shots[screen.name]) client.setQueryData(screenshotQueryKey(data.app, screen.name, screen.visits), shots[screen.name]);
+  }
   return renderToStaticMarkup(
     <QueryClientProvider client={client}>
       <ScreenMapView />
@@ -33,6 +36,12 @@ function render(data: ScreenMap, projectError: string | null = null): string {
 }
 
 describe("ScreenMapView", () => {
+  it("shows the screenshot of each screen that has one", () => {
+    const html = render(map, null, { HOME: "data:image/png;base64,AAAA" });
+    expect(html).toMatch(/aria-label="HOME, 2 visits"[\s\S]*?<img src="data:image\/png;base64,AAAA"/);
+    expect(html.match(/<img /g)).toHaveLength(1);
+  });
+
   it("draws the screens and marks the unvisited ones", () => {
     const html = render(map);
     expect(html).toContain('aria-label="HOME, 2 visits"');

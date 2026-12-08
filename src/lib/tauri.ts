@@ -59,6 +59,8 @@ const routesMock = createRoutesMock(typeof window === "undefined" ? "" : (window
 async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   if (ROUTE_MOCK_COMMANDS.includes(cmd)) return routesMock.invoke(cmd, args) as Promise<T>;
   switch (cmd) {
+    case "screenmap_screen":
+      return null as T;
     case "screenmap_current":
       return {
         projectError: null,

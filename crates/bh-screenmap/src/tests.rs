@@ -324,3 +324,11 @@ fn saved_files_always_use_the_screenmap_extension() {
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn latest_screen_reads_the_newest_screen_view_of_a_signal() {
+    let rule = SignalRule::default();
+    let batch = signal(10.0, &[("HOME", 5.0), ("CART ", 9.0), ("PAY", 7.0)]);
+    assert_eq!(latest_screen(&batch.request, &rule).as_deref(), Some("CART"));
+    assert_eq!(latest_screen(&get("/v1/orders", 3.0).request, &rule), None);
+}

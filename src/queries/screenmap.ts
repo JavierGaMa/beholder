@@ -15,3 +15,17 @@ export function useScreenMap() {
     retry: 0,
   });
 }
+
+export function screenshotQueryKey(app: string, name: string, visits: number) {
+  return ["screenmap-screen", app, name, visits] as const;
+}
+
+export function useScreenshot(app: string, name: string, visits: number) {
+  return useQuery({
+    queryKey: screenshotQueryKey(app, name, visits),
+    queryFn: () => invoke<string | null>("screenmap_screen", { mapApp: app, name }),
+    enabled: visits > 0,
+    staleTime: Infinity,
+    retry: 0,
+  });
+}

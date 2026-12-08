@@ -1,6 +1,7 @@
+pub mod screens;
 pub mod source;
 
-use bh_core::types::HttpExchange;
+use bh_core::types::{HttpExchange, HttpRequest};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -200,16 +201,16 @@ impl Accumulator {
     }
 }
 
-fn is_signal(exchange: &HttpExchange, rule: &SignalRule) -> bool {
-    exchange.request.host.eq_ignore_ascii_case(&rule.signal_host) && exchange.request.path == rule.signal_path
+fn is_signal(request: &HttpRequest, rule: &SignalRule) -> bool {
+    request.host.eq_ignore_ascii_case(&rule.signal_host) && request.path == rule.signal_path
 }
 
 fn lookup<'a>(value: &'a Value, dotted: &str) -> Option<&'a Value> {
     dotted.split('.').try_fold(value, |value, key| value.get(key))
 }
 
-fn read_signals(exchange: &HttpExchange, rule: &SignalRule, signals: &mut Vec<(f64, String)>) {
-    let Some(body) = exchange.request.body.as_ref() else { return };
+fn read_signals(request: &HttpRequest, rule: &SignalRule, signals: &mut Vec<(f64, String)>) {
+    let Some(body) = request.body.as_ref() else { return };
     let Ok(body) = serde_json::from_str::<Value>(&body.text) else { return };
     let Some(items) = lookup(&body, &rule.events).and_then(Value::as_array) else { return };
     for item in items {
@@ -243,8 +244,8 @@ pub fn build<'a>(
     let mut signals = Vec::new();
     let mut requests = Vec::new();
     for exchange in exchanges {
-        if is_signal(exchange, &options.rule) {
-            read_signals(exchange, &options.rule, &mut signals);
+        if is_signal(&exchange.request, &options.rule) {
+            read_signals(&exchange.request, &options.rule, &mut signals);
         } else if wanted(exchange, options) {
             requests.push(exchange);
         }
@@ -277,6 +278,15 @@ pub fn build<'a>(
         statuses.extend(exchange.response.as_ref().map(|r| r.status).filter(|s| (100..=999).contains(s)));
     }
     map.finish(options.app.clone(), generated_at)
+}
+
+pub fn latest_screen(request: &HttpRequest, rule: &SignalRule) -> Option<String> {
+    if !is_signal(request, rule) {
+        return None;
+    }
+    let mut signals = Vec::new();
+    read_signals(request, rule, &mut signals);
+    signals.into_iter().max_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, name)| name)
 }
 
 pub fn merge(previous: ScreenMap, next: ScreenMap) -> ScreenMap {

@@ -8,6 +8,7 @@ mod discovery;
 mod metro;
 mod proxy_restore;
 mod routes;
+mod screenshots;
 mod state;
 mod window_blur;
 
@@ -36,6 +37,22 @@ pub fn run() {
                 max_body_chars: agent_cfg.max_body_chars,
             }));
             if let Ok(dir) = app.path().app_local_data_dir() {
+                let options = config::load(&dir).map(|c| c.screenmap).unwrap_or_default();
+                let screens = screenshots::screens_dir(&dir);
+                let handle = app.handle().clone();
+                agent_store.set_request_hook(move |request| {
+                    let Some(name) = bh_screenmap::latest_screen(request, &options.rule) else { return };
+                    let (handle, screens, app_id) = (handle.clone(), screens.clone(), options.app.clone());
+                    tauri::async_runtime::spawn(async move {
+                        let Some(state) = handle.try_state::<state::AppState>() else { return };
+                        let Some(serial) = state.active_serial.lock().await.clone() else { return };
+                        let _ = tauri::async_runtime::spawn_blocking(move || {
+                            let runner = bh_device::RealRunner::discover().map_err(|e| e.to_string())?;
+                            screenshots::capture(&runner, &serial, &screens, &app_id, &name)
+                        })
+                        .await;
+                    });
+                });
                 agent_store.set_screenmap_options(move || {
                     config::load(&dir).map(|c| c.screenmap).unwrap_or_default()
                 });
@@ -156,6 +173,7 @@ pub fn run() {
             commands::format_curl,
             commands::screenmap_current,
             commands::screenmap_save,
+            commands::screenmap_screen,
             commands::export_har,
             commands::export_postman,
             commands::export_bruno_folder,

@@ -1,7 +1,8 @@
 import type { Screen, ScreenMap, Transition } from "./types";
 
-export const NODE_WIDTH = 200;
-export const NODE_HEIGHT = 44;
+export const NODE_WIDTH = 144;
+export const SHOT_HEIGHT = 288;
+export const NODE_HEIGHT = SHOT_HEIGHT + 44;
 const COLUMN_GAP = 72;
 const ROW_GAP = 16;
 const PADDING = 16;

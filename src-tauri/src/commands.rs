@@ -1744,17 +1744,30 @@ pub async fn screenmap_current(
 
 #[tauri::command]
 pub async fn screenmap_save(
+    app: tauri::AppHandle,
     agent: State<'_, crate::state::AgentState>,
     path: String,
 ) -> Result<String, String> {
     let store = agent.store.clone();
+    let screens = app.path().app_local_data_dir().ok().map(|dir| crate::screenshots::screens_dir(&dir));
     tauri::async_runtime::spawn_blocking(move || {
-        bh_screenmap::save(std::path::Path::new(&path), store.screenmap())
-            .map(|saved| saved.path.display().to_string())
-            .map_err(|e| e.to_string())
+        let saved = bh_screenmap::save(std::path::Path::new(&path), store.screenmap()).map_err(|e| e.to_string())?;
+        if let Some(dir) = screens {
+            let names = saved.map.screens.iter().map(|s| s.name.as_str());
+            bh_screenmap::screens::export(&dir, &saved.map.app, names, &saved.path).map_err(|e| e.to_string())?;
+        }
+        Ok(saved.path.display().to_string())
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn screenmap_screen(app: tauri::AppHandle, map_app: String, name: String) -> Result<Option<String>, String> {
+    use base64::Engine;
+    let dir = crate::screenshots::screens_dir(&app.path().app_local_data_dir().map_err(|e| e.to_string())?);
+    Ok(bh_screenmap::screens::read(&dir, &map_app, &name)
+        .map(|bytes| format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes))))
 }
 
 #[tauri::command]
