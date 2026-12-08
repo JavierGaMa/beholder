@@ -1,5 +1,5 @@
 use crate::decode::{decode_content_encoding, decode_content_encoding_prefix};
-use crate::{MetroBypass, SharedRoutes};
+use crate::{host_matches, MetroBypass, SharedHostRules, SharedRoutes};
 use bh_core::types::*;
 use bh_core::TrafficSink;
 use futures::SinkExt;
@@ -20,7 +20,7 @@ pub struct Shared {
     pub sink: Arc<dyn TrafficSink>,
     pub cap: usize,
     pub metro: MetroBypass,
-    pub tls_hosts: Vec<String>,
+    pub host_rules: SharedHostRules,
     pub routes: SharedRoutes,
     pub next_exchange: AtomicU64,
 }
@@ -45,7 +45,7 @@ impl RecordingHttpHandler {
         sink: Arc<dyn TrafficSink>,
         cap: usize,
         metro: MetroBypass,
-        tls_hosts: Vec<String>,
+        host_rules: SharedHostRules,
         routes: SharedRoutes,
     ) -> Self {
         RecordingHttpHandler {
@@ -53,7 +53,7 @@ impl RecordingHttpHandler {
                 sink,
                 cap,
                 metro,
-                tls_hosts,
+                host_rules,
                 routes,
                 next_exchange: AtomicU64::new(1),
             }),
@@ -137,7 +137,13 @@ pub(crate) fn is_metro_destination(uri: &hudsucker::hyper::Uri, metro: MetroBypa
 }
 
 fn host_in_bypass(host: Option<&str>, hosts: &[String]) -> bool {
-    host.is_some_and(|h| hosts.iter().any(|b| b.eq_ignore_ascii_case(h)))
+    host.is_some_and(|h| hosts.iter().any(|b| host_matches(b, h)))
+}
+
+fn blocked() -> Response<Body> {
+    let mut res = Response::new(Body::from("blocked by Beholder block_hosts"));
+    *res.status_mut() = StatusCode::FORBIDDEN;
+    res
 }
 
 fn bypasses_intercept(
@@ -235,6 +241,14 @@ impl HttpHandler for RecordingHttpHandler {
         _ctx: &HttpContext,
         req: Request<Body>,
     ) -> RequestOrResponse {
+        let is_blocked = {
+            let rules = self.shared.host_rules.read().unwrap_or_else(|e| e.into_inner());
+            host_in_bypass(req.uri().host(), &rules.block)
+        };
+        if is_blocked {
+            self.bypassing = true;
+            return blocked().into();
+        }
         if req.method() == hudsucker::hyper::Method::CONNECT {
             let (mut parts, body) = req.into_parts();
             parts.uri = rewrite_emulator_host(&parts.uri);
@@ -511,7 +525,8 @@ impl HttpHandler for RecordingHttpHandler {
     }
 
     async fn should_intercept(&mut self, _ctx: &HttpContext, req: &Request<Body>) -> bool {
-        !bypasses_intercept(req.uri(), self.shared.metro, &self.shared.tls_hosts)
+        let rules = self.shared.host_rules.read().unwrap_or_else(|e| e.into_inner());
+        !bypasses_intercept(req.uri(), self.shared.metro, &rules.bypass)
     }
 }
 
@@ -682,6 +697,19 @@ mod tests {
             &uri("sub.localhost:443"),
             metro_off,
             &hosts
+        ));
+
+        let wild = vec!["*.b2clogin.com".to_string()];
+        assert!(bypasses_intercept(
+            &uri("Tenant.b2clogin.com:443"),
+            metro_off,
+            &wild
+        ));
+        assert!(!bypasses_intercept(&uri("b2clogin.com:443"), metro_off, &wild));
+        assert!(!bypasses_intercept(
+            &uri("evilb2clogin.com:443"),
+            metro_off,
+            &wild
         ));
 
         assert!(bypasses_intercept(&uri("127.0.0.1:8081"), metro_on, &[]));

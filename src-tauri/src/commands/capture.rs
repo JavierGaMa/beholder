@@ -68,17 +68,15 @@ async fn start_capture(
         .map(|c| c.routes.files.clone())
         .unwrap_or_default();
     state.refresh_routes(&route_files, true).await;
-    let tls_bypass_hosts = cfg
-        .map(|c| c.proxy.tls_bypass_hosts)
-        .unwrap_or_else(|| bh_config::ProxyConfig::default().tls_bypass_hosts);
+    state.apply_host_rules(&cfg.map(|c| c.proxy).unwrap_or_default());
     let metro = bh_capture::start::metro_bypass(metro_cfg.port, metro_cfg.capture);
-    let handle = bh_proxy::start_mitm(
+    let handle = bh_proxy::start_mitm_with_rules(
         port,
         &ca,
         cap,
         state.current_sink(),
         metro,
-        tls_bypass_hosts,
+        state.host_rules.clone(),
         state.routes.clone(),
     )
     .await

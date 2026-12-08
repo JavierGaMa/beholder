@@ -152,3 +152,68 @@ async fn non_bypassed_host_is_intercepted() {
 
     handle.stop().await;
 }
+
+async fn start_with_rules(
+    rules: bh_proxy::SharedHostRules,
+) -> (bh_proxy::ProxyHandle, Arc<bh_core::RecordingSink>) {
+    let ca = bh_ca::generate_ca().unwrap();
+    let sink = Arc::new(bh_core::RecordingSink::default());
+    let handle = bh_proxy::start_mitm_with_rules(
+        0,
+        &ca,
+        2_000_000,
+        sink.clone(),
+        bh_proxy::MetroBypass {
+            port: 8081,
+            enabled: false,
+        },
+        rules,
+        Default::default(),
+    )
+    .await
+    .unwrap();
+    (handle, sink)
+}
+
+#[tokio::test]
+async fn bypass_rule_added_while_running_applies_to_the_next_tunnel() {
+    let (server_port, cert_der, server) = spawn_localhost_tls_server().await;
+    let rules = bh_proxy::SharedHostRules::default();
+    let (handle, _sink) = start_with_rules(rules.clone()).await;
+
+    rules.write().unwrap().bypass = vec!["localhost".to_string()];
+
+    let tunnel = connect_tunnel(handle.port, "localhost", server_port).await;
+    let mut tls = client_trusting_only(&cert_der)
+        .connect(ServerName::try_from("localhost").unwrap(), tunnel)
+        .await
+        .unwrap();
+    tls.shutdown().await.unwrap();
+    server.await.unwrap();
+    handle.stop().await;
+}
+
+#[tokio::test]
+async fn blocked_host_is_refused_without_reaching_upstream() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server_port = listener.local_addr().unwrap().port();
+    let rules = bh_proxy::SharedHostRules::default();
+    rules.write().unwrap().block = vec!["localhost".to_string()];
+    let (handle, sink) = start_with_rules(rules).await;
+
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", handle.port))
+        .await
+        .unwrap();
+    let req = format!("CONNECT localhost:{server_port} HTTP/1.1\r\nHost: localhost:{server_port}\r\n\r\n");
+    stream.write_all(req.as_bytes()).await.unwrap();
+    let mut buf = vec![0u8; 1024];
+    let n = stream.read(&mut buf).await.unwrap();
+    let head = String::from_utf8_lossy(&buf[..n]);
+    assert!(head.starts_with("HTTP/1.1 403"), "expected 403, got: {head}");
+
+    let reached = tokio::time::timeout(Duration::from_millis(200), listener.accept()).await;
+    assert!(reached.is_err(), "blocked host must not be dialed");
+
+    handle.stop().await;
+    assert!(sink.events.lock().unwrap().is_empty());
+}

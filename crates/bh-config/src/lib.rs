@@ -149,6 +149,8 @@ pub struct WindowConfig {
 pub struct ProxyConfig {
     #[serde(default = "default_tls_bypass_hosts")]
     pub tls_bypass_hosts: Vec<String>,
+    #[serde(default)]
+    pub block_hosts: Vec<String>,
 }
 
 fn default_tls_bypass_hosts() -> Vec<String> {
@@ -163,6 +165,7 @@ impl Default for ProxyConfig {
     fn default() -> Self {
         ProxyConfig {
             tls_bypass_hosts: default_tls_bypass_hosts(),
+            block_hosts: Vec::new(),
         }
     }
 }
@@ -281,7 +284,7 @@ const TEMPLATE_HEADER: &str = "# Beholder UI configuration\n# Edit and save - ch
 
 const METRO_CAPTURE_DOC: &str = "# capture = true also records Metro traffic to loopback on the metro port;\n# false (default) relays it as a pass-through without recording\n";
 
-const PROXY_TLS_BYPASS_DOC: &str = "# tls_bypass_hosts = CONNECT tunnels to these hosts are relayed without TLS\n# interception so Android network validation probes see the real certificates;\n# set to an empty list to intercept everything\n";
+const PROXY_TLS_BYPASS_DOC: &str = "# tls_bypass_hosts = CONNECT tunnels to these hosts are relayed without TLS\n# interception so Android network validation probes see the real certificates;\n# set to an empty list to intercept everything\n# block_hosts = requests to these hosts are refused with 403 and never leave\n# the machine; both lists accept exact hosts and \"*.example.com\" wildcards\n# and apply live to new connections while a capture is running\n";
 
 const ROUTES_DOC: &str = "# files = absolute paths of route files that redirect matching requests to\n# local services; every route starts disabled and is toggled in the Routes view\n";
 
@@ -765,6 +768,21 @@ mod tests {
         let raw = std::fs::read_to_string(config_path(&dir)).unwrap();
         assert!(raw.contains("[proxy]"));
         assert!(raw.contains("internal.example.com"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn block_hosts_default_empty_and_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("bh-cfg-block-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut config = UiConfig::default();
+        assert!(config.proxy.block_hosts.is_empty());
+        config.proxy.block_hosts = vec!["*.cockpit.example.com".into()];
+        write_config(&dir, &config).unwrap();
+        let loaded = load(&dir).unwrap();
+        assert_eq!(loaded.proxy.block_hosts, vec!["*.cockpit.example.com"]);
+        let raw = std::fs::read_to_string(config_path(&dir)).unwrap();
+        assert!(raw.contains("# block_hosts = requests to these hosts are refused"));
         std::fs::remove_dir_all(&dir).ok();
     }
 

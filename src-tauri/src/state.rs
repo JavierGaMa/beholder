@@ -22,6 +22,7 @@ pub struct AppState {
     pub companion: AsyncMutex<bool>,
     pub capture_lock: AsyncMutex<()>,
     pub routes: bh_proxy::SharedRoutes,
+    pub host_rules: bh_proxy::SharedHostRules,
     pub route_catalog: AsyncMutex<Option<bh_routes::routes::RouteCatalog>>,
 }
 
@@ -37,8 +38,15 @@ impl AppState {
             companion: AsyncMutex::new(false),
             capture_lock: AsyncMutex::new(()),
             routes: bh_proxy::SharedRoutes::default(),
+            host_rules: bh_proxy::SharedHostRules::default(),
             route_catalog: AsyncMutex::new(None),
         }
+    }
+
+    pub fn apply_host_rules(&self, proxy: &bh_config::ProxyConfig) {
+        let mut rules = self.host_rules.write().unwrap_or_else(|e| e.into_inner());
+        rules.bypass = proxy.tls_bypass_hosts.clone();
+        rules.block = proxy.block_hosts.clone();
     }
 
     pub fn current_sink(&self) -> Arc<BatchSink> {

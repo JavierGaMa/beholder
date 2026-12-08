@@ -284,6 +284,9 @@ fn spawn_config_watcher(app: tauri::AppHandle, dir: std::path::PathBuf) {
         std::thread::sleep(std::time::Duration::from_millis(200));
         while rx.try_recv().is_ok() {}
         if let Ok(config) = bh_config::load(&dir) {
+            if let Some(state) = app.try_state::<state::AppState>() {
+                state.apply_host_rules(&config.proxy);
+            }
             let _ = app.emit("config-changed", &config);
         }
     }

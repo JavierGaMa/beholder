@@ -43,6 +43,21 @@ files = []                  # absolute paths of route files
 
 The **Routes** view can edit this list for you with **Connect services**, **Choose file…** and **Remove**. See [Local routes](/guide/routes) for the connect flow and the route file format.
 
+## Ignoring and blocking hosts
+
+Some traffic cannot or should not be intercepted: sign-in pages opened in a browser tab, SDKs that pin their certificate, or services you do not want to depend on Beholder during a test run. Two lists under `[proxy]` control this, and both apply live to new connections while a capture is running, so you do not need to stop the capture or the emulator.
+
+```toml
+[proxy]
+tls_bypass_hosts = ["www.google.com", "*.b2clogin.com", "login.microsoftonline.com"]
+block_hosts = ["telemetry.example.com"]
+```
+
+- `tls_bypass_hosts`: the connection is relayed untouched. The app sees the real certificate and works as if Beholder were not there; the traffic is not recorded.
+- `block_hosts`: the connection is refused with `403` and never leaves your machine. A blocked host wins over a bypassed one.
+
+Entries are exact hosts or `*.example.com` wildcards. A wildcard matches subdomains only, not `example.com` itself. A connection that is already open keeps the rule it started with; the app picks up a new rule on its next connection.
+
 ## Screen map
 
 ```toml
