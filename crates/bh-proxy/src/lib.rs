@@ -1,13 +1,14 @@
+mod authority;
 pub mod decode;
 pub mod handler;
 pub mod stats;
 pub mod ws;
 
+use authority::LeafAuthority;
 use bh_ca::Ca;
 use bh_core::Route;
 use bh_core::TrafficSink;
 use handler::RecordingHttpHandler;
-use hudsucker::certificate_authority::RcgenAuthority;
 use hudsucker::rcgen::{CertificateParams, KeyPair};
 use hudsucker::rustls::crypto::aws_lc_rs;
 use hudsucker::Proxy;
@@ -147,7 +148,7 @@ pub async fn start_mitm_with_stats(
         .map_err(|e| ProxyError::Ca(e.to_string()))?
         .self_signed(&key_pair)
         .map_err(|e| ProxyError::Ca(e.to_string()))?;
-    let authority = RcgenAuthority::new(key_pair, ca_cert, 1_000, aws_lc_rs::default_provider());
+    let authority = LeafAuthority::new(key_pair, ca_cert);
 
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     let proxy = Proxy::builder()
