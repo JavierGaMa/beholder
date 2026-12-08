@@ -70,6 +70,7 @@ import {
   clearPending,
   deleteRowSql,
   isWriteStatement,
+  repullNeedsConfirm,
   type PendingWrite,
 } from "./writes";
 
@@ -188,13 +189,35 @@ export function DatabasesView() {
 
   async function openDb(name: string) {
     if (serial === "" || pkg == null || pull.isPending) return;
+    const viewerOpen = viewerReady && name === selectedDb;
+    const confirmNeeded = repullNeedsConfirm({
+      viewerOpen,
+      snapshotDirty,
+      pendingCount: pendingWrites.length,
+    });
+    if (confirmNeeded) {
+      const { confirm } = await import("@tauri-apps/plugin-dialog");
+      const yes = await confirm(
+        `Discard unapplied changes and re-pull ${name} from the device?`,
+        { title: "Re-pull database", kind: "warning" },
+      );
+      if (!yes) return;
+    }
     setSelectedDb(name);
     setPullError(null);
     try {
       const info = await pull.mutateAsync({ serial, pkg, dbName: name });
       storeSnapshot(serial, pkg, name, info);
+      if (confirmNeeded) {
+        setPendingWrites(clearPending());
+        setSnapshotDirty(false);
+        setLastMutation(null);
+        setWritePanel("none");
+      }
     } catch (e) {
-      setPullError(qError(e) ?? String(e));
+      const message = qError(e) ?? String(e);
+      if (viewerOpen) toast(message, "danger");
+      else setPullError(message);
     }
   }
 

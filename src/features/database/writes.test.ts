@@ -4,6 +4,8 @@ import {
   cellLiteral,
   cellUpdateSql,
   cellValueFromInput,
+  resolveCellEdit,
+  repullNeedsConfirm,
   clearPending,
   deleteRowSql,
   isWriteStatement,
@@ -90,9 +92,13 @@ describe("cellLiteral", () => {
 });
 
 describe("cellValueFromInput", () => {
-  it("maps empty input to null", () => {
-    expect(cellValueFromInput("", 3)).toBeNull();
-    expect(cellValueFromInput("", "text")).toBeNull();
+  it("keeps an empty string as an empty string", () => {
+    expect(cellValueFromInput("", "text")).toBe("");
+    expect(cellValueFromInput("", 3)).toBe("");
+  });
+
+  it("keeps null as null for empty input on a null cell", () => {
+    expect(cellValueFromInput("", null)).toBeNull();
   });
 
   it("keeps numeric cells numeric when the input parses", () => {
@@ -142,5 +148,33 @@ describe("deleteRowSql", () => {
 
   it("quotes and escapes exotic table names", () => {
     expect(deleteRowSql('od"d', 1)).toBe('DELETE FROM "od""d" WHERE rowid = 1');
+  });
+});
+
+describe("resolveCellEdit", () => {
+  it("does not commit when the text is unchanged", () => {
+    expect(resolveCellEdit("hello", "hello")).toEqual({ commit: false });
+    expect(resolveCellEdit("42", 42)).toEqual({ commit: false });
+    expect(resolveCellEdit("", null)).toEqual({ commit: false });
+  });
+
+  it("never commits an edit of a blob cell", () => {
+    expect(resolveCellEdit("<12 bytes>", "<12 bytes>")).toEqual({ commit: false });
+    expect(resolveCellEdit("changed", "<12 bytes>")).toEqual({ commit: false });
+  });
+
+  it("commits changed text and keeps an emptied text cell as an empty string", () => {
+    expect(resolveCellEdit("bye", "hello")).toEqual({ commit: true, value: "bye" });
+    expect(resolveCellEdit("", "hello")).toEqual({ commit: true, value: "" });
+    expect(resolveCellEdit("7", 42)).toEqual({ commit: true, value: 7 });
+  });
+});
+
+describe("repullNeedsConfirm", () => {
+  it("asks only when the viewer is open and edits are unapplied", () => {
+    expect(repullNeedsConfirm({ viewerOpen: true, snapshotDirty: true, pendingCount: 0 })).toBe(true);
+    expect(repullNeedsConfirm({ viewerOpen: true, snapshotDirty: false, pendingCount: 2 })).toBe(true);
+    expect(repullNeedsConfirm({ viewerOpen: true, snapshotDirty: false, pendingCount: 0 })).toBe(false);
+    expect(repullNeedsConfirm({ viewerOpen: false, snapshotDirty: true, pendingCount: 1 })).toBe(false);
   });
 });

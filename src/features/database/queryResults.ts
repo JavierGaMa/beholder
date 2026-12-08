@@ -33,16 +33,20 @@ function innerQuery(sql: string): string {
   return trimmed.endsWith(";") ? trimmed.slice(0, -1) : trimmed;
 }
 
+function wrapInner(sql: string): string {
+  return `(${innerQuery(sql)}\n)`;
+}
+
 export function isPageableQuery(sql: string): boolean {
   return PAGEABLE_START_RE.test(innerQuery(sql));
 }
 
 export function wrapCountQuery(sql: string): string {
-  return `SELECT COUNT(*) FROM (${innerQuery(sql)})`;
+  return `SELECT COUNT(*) FROM ${wrapInner(sql)}`;
 }
 
 export function wrapPageQuery(sql: string, limit: number, offset: number): string {
-  return `SELECT * FROM (${innerQuery(sql)}) LIMIT ${limit} OFFSET ${offset}`;
+  return `SELECT * FROM ${wrapInner(sql)} LIMIT ${limit} OFFSET ${offset}`;
 }
 
 export function deriveTotal(

@@ -47,12 +47,16 @@ export function classifyCell(value: unknown): CellDisplay {
   return { kind: "text", text: String(value) };
 }
 
+export function columnKey(col: TableColumn): string {
+  return col.key ?? col.name;
+}
+
 export function columnTitle(col: TableColumn): string {
   return col.decl_type ? `${col.name} · ${col.decl_type}` : col.name;
 }
 
-export function formatRowCount(n: number): string {
-  return n.toLocaleString("en-US");
+export function formatRowCount(n: number | null): string {
+  return n == null ? "?" : n.toLocaleString("en-US");
 }
 
 export function formatPulledAt(epochMs: number): string {
@@ -93,9 +97,9 @@ export function pushHistory(history: string[], sql: string, cap = 10): string[] 
 
 export function queryResultToPage(result: QueryResult): TablePage {
   return {
-    columns: result.columns.map((name) => ({ name, decl_type: null })),
+    columns: result.columns.map((name, i) => ({ name, decl_type: null, key: String(i) })),
     rows: result.rows.map((cells) =>
-      Object.fromEntries(result.columns.map((name, i) => [name, cells[i]])),
+      Object.fromEntries(result.columns.map((_, i) => [String(i), cells[i]])),
     ),
     total_rows: result.row_count,
     offset: 0,
