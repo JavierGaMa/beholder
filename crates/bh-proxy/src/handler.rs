@@ -1,4 +1,4 @@
-use crate::decode::decode_content_encoding;
+use crate::decode::{decode_content_encoding, decode_content_encoding_prefix};
 use crate::{MetroBypass, SharedRoutes};
 use bh_core::types::*;
 use bh_core::TrafficSink;
@@ -13,6 +13,8 @@ use hudsucker::hyper_util::client::legacy::Error as ForwardError;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
+
+const ENCODED_PREFIX_MIN: usize = 1024 * 1024;
 
 pub struct Shared {
     pub sink: Arc<dyn TrafficSink>,
@@ -79,11 +81,21 @@ fn header_str(headers: &HeaderMap, name: &str) -> Option<String> {
 }
 
 fn rebuild_body(parts_headers: &mut HeaderMap, bytes: bytes::Bytes) -> Body {
-    parts_headers.remove("transfer-encoding");
-    if let Ok(len) = bytes.len().to_string().parse() {
-        parts_headers.insert("content-length", len);
+    let was_chunked = parts_headers.remove("transfer-encoding").is_some();
+    let needs_length =
+        !bytes.is_empty() && (was_chunked || !parts_headers.contains_key("content-length"));
+    if needs_length {
+        if let Ok(len) = bytes.len().to_string().parse() {
+            parts_headers.insert("content-length", len);
+        }
     }
     Body::from(Full::new(bytes))
+}
+
+fn bad_gateway() -> Response<Body> {
+    let mut res = Response::new(Body::empty());
+    *res.status_mut() = StatusCode::BAD_GATEWAY;
+    res
 }
 
 fn protocol_label(version: hudsucker::hyper::Version) -> String {
@@ -260,7 +272,9 @@ impl HttpHandler for RecordingHttpHandler {
         let hdrs = headers_to_domain(&parts.headers);
         let mime = header_str(&parts.headers, "content-type");
 
-        let (body_capture, rebuilt_body) = match body.collect().await {
+        let collected = body.collect().await;
+        let request_failed = collected.is_err();
+        let (body_capture, rebuilt_body) = match collected {
             Ok(collected) => {
                 let bytes = collected.to_bytes();
                 let cap_bytes = if bytes.len() > self.shared.cap {
@@ -291,6 +305,42 @@ impl HttpHandler for RecordingHttpHandler {
             },
         });
 
+        if !request_failed && is_websocket_upgrade(&parts.headers) {
+            let elapsed = self.start.map(|s| s.elapsed().as_millis() as u64);
+            self.shared.sink.emit(TrafficEvent::ExchangeCompleted {
+                id,
+                response: HttpResponse {
+                    status: StatusCode::SWITCHING_PROTOCOLS.as_u16(),
+                    headers: vec![
+                        Header {
+                            name: "connection".into(),
+                            value: "Upgrade".into(),
+                        },
+                        Header {
+                            name: "upgrade".into(),
+                            value: "websocket".into(),
+                        },
+                    ],
+                    body: None,
+                    ended_at: now_ms(),
+                },
+                timing: Timing {
+                    ttfb_ms: elapsed,
+                    download_ms: Some(0),
+                    total_ms: elapsed,
+                },
+                protocol: protocol_label(parts.version),
+            });
+        }
+
+        if request_failed {
+            self.shared.sink.emit(TrafficEvent::ExchangeFailed {
+                id,
+                error: "request body read failed".to_string(),
+            });
+            return bad_gateway().into();
+        }
+
         match forward {
             Some(forward) => {
                 parts.uri = forward.uri;
@@ -314,9 +364,7 @@ impl HttpHandler for RecordingHttpHandler {
                 .sink
                 .emit(TrafficEvent::ExchangeFailed { id, error });
         }
-        let mut res = Response::new(Body::empty());
-        *res.status_mut() = StatusCode::BAD_GATEWAY;
-        res
+        bad_gateway()
     }
 
     async fn handle_response(&mut self, _ctx: &HttpContext, res: Response<Body>) -> Response<Body> {
@@ -340,9 +388,16 @@ impl HttpHandler for RecordingHttpHandler {
             let protocol = protocol_label(parts.version);
             let (mut tx, rx) =
                 futures::channel::mpsc::channel::<Result<bytes::Bytes, Error>>(32);
+            let encoded = encoding.is_some();
+            let keep = if encoded {
+                cap.saturating_mul(8).max(ENCODED_PREFIX_MIN)
+            } else {
+                cap
+            };
             tokio::spawn(async move {
                 let mut prefix: Vec<u8> = Vec::new();
                 let mut total = 0usize;
+                let mut stream_error: Option<String> = None;
                 while let Some(frame) = body.frame().await {
                     match frame {
                         Ok(f) => {
@@ -351,8 +406,8 @@ impl HttpHandler for RecordingHttpHandler {
                                 Err(_) => continue,
                             };
                             total += data.len();
-                            if prefix.len() < cap {
-                                let take = std::cmp::min(cap - prefix.len(), data.len());
+                            if prefix.len() < keep {
+                                let take = std::cmp::min(keep - prefix.len(), data.len());
                                 prefix.extend_from_slice(&data[..take]);
                             }
                             if tx.send(Ok(data)).await.is_err() {
@@ -360,17 +415,40 @@ impl HttpHandler for RecordingHttpHandler {
                             }
                         }
                         Err(e) => {
+                            stream_error = Some(e.to_string());
                             let _ = tx.send(Err(e)).await;
                             break;
                         }
                     }
                 }
-                let capture = match decode_content_encoding(&prefix, encoding.as_deref()) {
+                if let Some(error) = stream_error {
+                    sink.emit(TrafficEvent::ExchangeFailed { id, error });
+                    return;
+                }
+                let capture = match decode_content_encoding_prefix(
+                    &prefix,
+                    encoding.as_deref(),
+                ) {
                     Some(decoded) => {
-                        BodyCapture::from_prefix(&decoded, mime, cap, decoded.len())
-                            .with_wire_size(total)
+                        let complete = total <= prefix.len();
+                        let mut capture = BodyCapture::from_prefix(
+                            &decoded[..decoded.len().min(cap)],
+                            mime,
+                            cap,
+                            if complete { decoded.len() } else { decoded.len().max(cap + 1) },
+                        )
+                        .with_wire_size(total);
+                        if !complete {
+                            capture.truncated = true;
+                        }
+                        capture
                     }
-                    None => BodyCapture::from_prefix(&prefix, mime, cap, total),
+                    None => BodyCapture::from_prefix(
+                        &prefix[..prefix.len().min(cap)],
+                        mime,
+                        cap,
+                        total,
+                    ),
                 };
                 let total_ms = start.map(|s| s.elapsed().as_millis() as u64);
                 let download_ms = total_ms.map(|t| t.saturating_sub(ttfb_ms.unwrap_or(0)));
@@ -393,18 +471,22 @@ impl HttpHandler for RecordingHttpHandler {
             return Response::from_parts(parts, Body::from_stream(rx));
         }
 
-        let (body_capture, final_body) = match body.collect().await {
-            Ok(collected) => {
-                let bytes = collected.to_bytes();
-                let decoded = decode_content_encoding(&bytes, encoding.as_deref())
-                    .unwrap_or_else(|| bytes.to_vec());
-                let capture =
-                    BodyCapture::from_bytes(&decoded, mime, self.shared.cap).with_wire_size(bytes.len());
-                let rebuilt = rebuild_body(&mut parts.headers, bytes);
-                (Some(capture), rebuilt)
+        let collected = match body.collect().await {
+            Ok(collected) => collected,
+            Err(e) => {
+                self.shared.sink.emit(TrafficEvent::ExchangeFailed {
+                    id,
+                    error: e.to_string(),
+                });
+                return bad_gateway();
             }
-            Err(_) => (None, Body::empty()),
         };
+        let bytes = collected.to_bytes();
+        let decoded =
+            decode_content_encoding(&bytes, encoding.as_deref()).unwrap_or_else(|| bytes.to_vec());
+        let body_capture =
+            Some(BodyCapture::from_bytes(&decoded, mime, self.shared.cap).with_wire_size(bytes.len()));
+        let final_body = rebuild_body(&mut parts.headers, bytes);
 
         let total_ms = start.map(|s| s.elapsed().as_millis() as u64);
         let download_ms = total_ms.map(|t| t.saturating_sub(ttfb_ms.unwrap_or(0)));

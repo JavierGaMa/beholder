@@ -6,18 +6,7 @@ const BROTLI_BUFFER: usize = 4096;
 
 pub fn decode_content_encoding(bytes: &[u8], encoding: Option<&str>) -> Option<Vec<u8>> {
     let encoding = encoding?;
-    let mut codings: Vec<String> = encoding
-        .split(',')
-        .map(|token| {
-            token
-                .split(';')
-                .next()
-                .unwrap_or("")
-                .trim()
-                .to_ascii_lowercase()
-        })
-        .filter(|token| !token.is_empty())
-        .collect();
+    let mut codings = parse_codings(encoding);
     if codings.is_empty() {
         return None;
     }
@@ -35,6 +24,55 @@ pub fn decode_content_encoding(bytes: &[u8], encoding: Option<&str>) -> Option<V
         };
     }
     Some(data)
+}
+
+pub fn decode_content_encoding_prefix(
+    bytes: &[u8],
+    encoding: Option<&str>,
+) -> Option<Vec<u8>> {
+    let mut codings = parse_codings(encoding?);
+    if codings.is_empty() {
+        return None;
+    }
+    codings.reverse();
+    let mut data = bytes.to_vec();
+    for coding in &codings {
+        data = match coding.as_str() {
+            "gzip" | "x-gzip" => read_partial(MultiGzDecoder::new(&data[..]))?,
+            "deflate" => match read_partial(ZlibDecoder::new(&data[..])) {
+                Some(out) => out,
+                None => read_partial(DeflateDecoder::new(&data[..]))?,
+            },
+            "br" | "brotli" => read_partial(brotli::Decompressor::new(&data[..], BROTLI_BUFFER))?,
+            _ => return None,
+        };
+    }
+    Some(data)
+}
+
+fn read_partial<R: Read>(reader: R) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let _ = reader.take(DECODE_LIMIT).read_to_end(&mut out);
+    if out.is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+fn parse_codings(encoding: &str) -> Vec<String> {
+    encoding
+        .split(',')
+        .map(|token| {
+            token
+                .split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase()
+        })
+        .filter(|token| !token.is_empty())
+        .collect()
 }
 
 fn read_all<R: Read>(reader: R) -> Option<Vec<u8>> {
@@ -144,5 +182,17 @@ mod tests {
     #[test]
     fn corrupt_brotli_returns_none_for_raw_fallback() {
         assert_eq!(decode_content_encoding(b"\x21\xac\xff\xff\xff", Some("br")), None);
+    }
+
+    #[test]
+    fn prefix_decode_tolerates_truncated_gzip() {
+        let text = (0..500).map(|n| format!("n{n},")).collect::<String>();
+        let full = gzip(text.as_bytes());
+        let cut = &full[..full.len() / 2];
+        let out = decode_content_encoding_prefix(cut, Some("gzip")).unwrap();
+        assert!(!out.is_empty());
+        assert!(text.as_bytes().starts_with(&out));
+        assert_eq!(decode_content_encoding_prefix(b"junk", Some("gzip")), None);
+        assert_eq!(decode_content_encoding_prefix(cut, Some("zstd")), None);
     }
 }
