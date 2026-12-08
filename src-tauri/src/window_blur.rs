@@ -1,4 +1,4 @@
-pub const MAX_RADIUS: u32 = 64;
+pub use bh_config::MAX_RADIUS;
 
 #[tauri::command]
 pub fn set_window_blur(window: tauri::WebviewWindow, radius: u32) -> Result<(), String> {
