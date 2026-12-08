@@ -58,11 +58,28 @@ pub fn load_or_create(dir: &Path) -> Result<Ca, CaError> {
     }
     let ca = generate_ca()?;
     std::fs::create_dir_all(dir)?;
-    std::fs::write(&cert_path, &ca.cert_pem)?;
-    std::fs::write(&key_path, &ca.key_pem)?;
-    set_owner_only_permissions(&cert_path);
-    set_owner_only_permissions(&key_path);
+    write_private(&cert_path, &ca.cert_pem)?;
+    write_private(&key_path, &ca.key_pem)?;
     Ok(ca)
+}
+
+#[cfg(unix)]
+fn write_private(path: &Path, contents: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)?;
+    set_owner_only_permissions(path);
+    file.write_all(contents.as_bytes())
+}
+
+#[cfg(not(unix))]
+fn write_private(path: &Path, contents: &str) -> std::io::Result<()> {
+    std::fs::write(path, contents)
 }
 
 #[cfg(unix)]
@@ -91,6 +108,28 @@ pub fn system_cert_filename(cert_pem: &str) -> Result<String, CaError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn key_and_cert_are_owner_only_even_when_preexisting_loose() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("bh-ca-perm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let key = dir.join("beholder-ca.key");
+        std::fs::write(&key, "old").unwrap();
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o644)).unwrap();
+        load_or_create(&dir).unwrap();
+        for name in ["beholder-ca.key", "beholder-ca.pem"] {
+            let mode = std::fs::metadata(dir.join(name))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600, "{}", name);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn filename_is_hash_format() {
