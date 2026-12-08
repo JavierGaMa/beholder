@@ -105,11 +105,13 @@ function appendRule(current: HostRule[], input: string): HostRule[] {
 export function HostRulesPanelView({
   rules,
   failing,
+  always,
   error,
   onCommit,
 }: {
   rules: HostRuleStatus[];
   failing: string[];
+  always: string[];
   error: string | null;
   onCommit: (change: (current: HostRule[]) => HostRule[]) => void;
 }) {
@@ -192,7 +194,9 @@ export function HostRulesPanelView({
         </div>
       )}
       {rules.length === 0 ? (
-        <p className="px-3 pb-2 text-[12px] text-muted">No rules yet. Everything is being captured.</p>
+        <p className="px-3 pb-2 text-[12px] text-muted">
+          {always.length === 0 ? "No rules yet. Everything is being captured." : "No rules yet."}
+        </p>
       ) : (
         <ul className="divide-y divide-line border-t border-line">
           {rules.map((rule) => (
@@ -205,6 +209,21 @@ export function HostRulesPanelView({
             />
           ))}
         </ul>
+      )}
+      {always.length > 0 && (
+        <div className="flex flex-col gap-1.5 border-t border-line px-3 pb-2 pt-2">
+          <div className="flex flex-wrap items-baseline gap-x-3">
+            <h4 className="text-[12px] font-semibold text-txt">Always skipped</h4>
+            <p className="text-[11px] text-muted">From tls_bypass_hosts in config.toml</p>
+          </div>
+          <ul className="flex flex-col gap-1">
+            {always.map((host) => (
+              <li key={host} className="truncate font-mono text-[12px] text-muted" title={host}>
+                {host}
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
     </section>
   );
@@ -220,6 +239,7 @@ export function HostRulesPanel() {
     <HostRulesPanelView
       rules={query.data.rules}
       failing={query.data.failing}
+      always={query.data.always}
       error={qError(save.error)}
       onCommit={(change) => {
         const next = change(pending.current ?? query.data.rules);

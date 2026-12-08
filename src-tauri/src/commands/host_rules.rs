@@ -16,6 +16,7 @@ pub struct HostRuleView {
 pub struct HostRulesSnapshot {
     pub rules: Vec<HostRuleView>,
     pub failing: Vec<String>,
+    pub always: Vec<String>,
 }
 
 pub fn effective_rules(proxy: &ProxyConfig) -> HostRules {
@@ -50,7 +51,11 @@ pub fn build_snapshot(proxy: &ProxyConfig, stats: &HostStats, capturing: bool) -
     } else {
         Vec::new()
     };
-    HostRulesSnapshot { rules, failing }
+    HostRulesSnapshot {
+        rules,
+        failing,
+        always: proxy.tls_bypass_hosts.clone(),
+    }
 }
 
 async fn snapshot(state: &AppState, proxy: &ProxyConfig) -> HostRulesSnapshot {
@@ -88,6 +93,13 @@ pub async fn set_host_rules(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snapshot_lists_the_always_skipped_hosts() {
+        let proxy = ProxyConfig::default();
+        let snapshot = build_snapshot(&proxy, &HostStats::default(), false);
+        assert_eq!(snapshot.always, proxy.tls_bypass_hosts);
+    }
     use std::time::Duration;
 
     fn rule(host: &str, action: HostAction, enabled: bool) -> HostRule {
@@ -188,7 +200,8 @@ mod tests {
             json,
             serde_json::json!({
                 "rules": [{ "host": "*.b2clogin.com", "action": "skip", "enabled": true, "hits": 0 }],
-                "failing": []
+                "failing": [],
+                "always": config.tls_bypass_hosts
             })
         );
     }

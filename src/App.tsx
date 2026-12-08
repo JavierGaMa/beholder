@@ -8,6 +8,7 @@ import {
   MonitorSmartphone,
   Package,
   Route,
+  ShieldOff,
   Settings,
   SquareTerminal,
   Waves,
@@ -28,6 +29,8 @@ import { RequestsView } from "./features/requests/RequestsView";
 import { WebSocketsView } from "./features/websockets/WebSocketsView";
 import { MetricsView } from "./features/metrics/MetricsView";
 import { RoutesView } from "./features/routes/RoutesView";
+import { HostsView } from "./features/hostRules/HostsView";
+import { VIEW_SHORTCUTS } from "./features/shortcuts/shortcuts";
 import { useRoutes } from "./features/routes/store";
 import { ConnectWizard } from "./features/routes/ConnectWizard";
 import { useRefreshRoutesOnCapture } from "./queries/routes";
@@ -66,6 +69,7 @@ const NAV_GROUPS: { label: string; items: { id: View; label: string; icon: typeo
       { id: "websockets", label: "WebSockets", icon: Waves },
       { id: "metrics", label: "Metrics", icon: Gauge },
       { id: "routes", label: "Routes", icon: Route },
+      { id: "hosts", label: "Hosts", icon: ShieldOff },
     ],
   },
   {
@@ -82,8 +86,6 @@ const NAV_GROUPS: { label: string; items: { id: View; label: string; icon: typeo
     items: [{ id: "screenmap", label: "Screen map", icon: Waypoints }],
   },
 ];
-
-const RAIL = NAV_GROUPS.flatMap((g) => g.items);
 
 export default function App() {
   const activeView = useTraffic((s) => s.activeView);
@@ -239,10 +241,10 @@ export default function App() {
         return;
       }
       if (typing) return;
-      const idx = Number(e.key) - 1;
-      if (!Number.isInteger(idx) || idx < 0 || idx >= RAIL.length) return;
+      const target = VIEW_SHORTCUTS.find((s) => s.digit === e.key);
+      if (!target) return;
       e.preventDefault();
-      setActiveView(RAIL[idx].id);
+      setActiveView(target.view);
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -269,10 +271,10 @@ export default function App() {
               <div key={group.label} className="flex flex-col items-center gap-1">
                 {gi > 0 && <span aria-hidden="true" className="my-1.5 h-px w-[18px] bg-line" />}
                 {group.items.map(({ id, label, icon: Icon }) => {
-                  const shortcut = 1 + RAIL.findIndex((r) => r.id === id);
+                  const shortcut = VIEW_SHORTCUTS.find((s) => s.view === id)?.digit;
                   const active = activeView === id;
                   return (
-                    <Tooltip key={id} label={`${label} · ${shortcut}`} side="right">
+                    <Tooltip key={id} label={shortcut ? `${label} · ${shortcut}` : label} side="right">
                       <button
                         type="button"
                         onClick={() => {
@@ -358,6 +360,7 @@ export default function App() {
             {activeView === "websockets" && <WebSocketsView />}
             {activeView === "metrics" && <MetricsView />}
             {activeView === "routes" && <RoutesView />}
+            {activeView === "hosts" && <HostsView />}
             {activeView === "emulators" && <EmulatorsView />}
             {activeView === "apks" && <ApksView />}
             {activeView === "database" && <DatabasesView />}

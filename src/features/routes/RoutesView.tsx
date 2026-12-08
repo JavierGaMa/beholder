@@ -11,7 +11,6 @@ import type { RouteFileStatus, RouteHealth, RouteStatus } from "../../store/type
 import { hitKey, routePill, totalHits, type RoutePill } from "./routes";
 import { useRoutes } from "./store";
 import { useConnect } from "./connectStore";
-import { HostRulesPanel } from "../hostRules/HostRulesPanel";
 
 const PILLS: Record<RoutePill, { label: string; tone: "ok" | "danger" | "muted"; dot?: string }> = {
   healthy: { label: "Healthy", tone: "ok" },
@@ -216,16 +215,7 @@ export function RoutesView() {
   if (query.isPending) {
     return <div className="panel h-full p-6 text-[12px] text-muted">Loading routes...</div>;
   }
-  if (files.length === 0) {
-    return (
-      <section aria-label="Routes" className="flex h-full flex-col gap-4 overflow-y-auto">
-        <RoutesEmpty />
-        <div className="px-6 pb-6">
-          <HostRulesPanel />
-        </div>
-      </section>
-    );
-  }
+  if (files.length === 0) return <RoutesEmpty />;
 
   return (
     <section aria-label="Routes" className="panel h-full overflow-y-auto">
@@ -258,7 +248,6 @@ export function RoutesView() {
           <Stat label="Rerouted requests" value={String(rerouted)} />
           <Stat label="Unreachable" value={String(summary.unreachable)} danger={summary.unreachable > 0} />
         </div>
-        <HostRulesPanel />
         {files.map((file) => (
           <RouteGroup
             key={file.path}

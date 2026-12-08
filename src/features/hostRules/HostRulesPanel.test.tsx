@@ -11,7 +11,7 @@ const rules: HostRuleStatus[] = [
 
 function render(props: Partial<Parameters<typeof HostRulesPanelView>[0]> = {}) {
   return renderToStaticMarkup(
-    <HostRulesPanelView rules={rules} failing={[]} error={null} onCommit={() => {}} {...props} />,
+    <HostRulesPanelView rules={rules} failing={[]} always={[]} error={null} onCommit={() => {}} {...props} />,
   );
 }
 
@@ -54,5 +54,21 @@ describe("HostRulesPanelView", () => {
     expect(html).toContain('aria-label="Skip login.example.com"');
     expect(html).toContain('aria-label="Skip pay.example.com"');
     expect(html).toContain("could not write config");
+  });
+});
+
+describe("HostRulesPanelView always skipped hosts", () => {
+  it("lists the hosts configured in tls_bypass_hosts", () => {
+    const html = render({ rules: [], always: ["www.google.com", "play.googleapis.com"] });
+    expect(html).toContain("Always skipped");
+    expect(html).toContain("From tls_bypass_hosts in config.toml");
+    expect(html).toContain("www.google.com");
+    expect(html).toContain("play.googleapis.com");
+    expect(html).toContain("No rules yet.");
+    expect(html).not.toContain("Everything is being captured");
+  });
+
+  it("hides the list when nothing is configured", () => {
+    expect(render()).not.toContain("Always skipped");
   });
 });

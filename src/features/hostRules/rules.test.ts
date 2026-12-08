@@ -90,6 +90,7 @@ describe("optimisticSnapshot", () => {
     const prev = {
       rules: [{ host: "a.example.com", action: "skip" as const, enabled: true, hits: 7 }],
       failing: ["b.example.com"],
+      always: ["www.google.com"],
     };
     const next = optimisticSnapshot(prev, [
       { host: "a.example.com", action: "block", enabled: true },
@@ -100,5 +101,6 @@ describe("optimisticSnapshot", () => {
       { host: "b.example.com", action: "skip", enabled: true, hits: 0 },
     ]);
     expect(next.failing).toEqual([]);
+    expect(next.always).toEqual(["www.google.com"]);
   });
 });

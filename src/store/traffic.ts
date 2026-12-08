@@ -13,6 +13,7 @@ export type View =
   | "websockets"
   | "metrics"
   | "routes"
+  | "hosts"
   | "emulators"
   | "apks"
   | "console"

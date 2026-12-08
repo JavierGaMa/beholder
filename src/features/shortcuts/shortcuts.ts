@@ -1,3 +1,5 @@
+import type { View } from "../../store/traffic";
+
 export interface ShortcutEntry {
   keys: string;
   description: string;
@@ -8,7 +10,7 @@ export interface ShortcutGroup {
   entries: ShortcutEntry[];
 }
 
-export const VIEW_SHORTCUTS: { digit: string; view: string }[] = [
+export const VIEW_SHORTCUTS: { digit: string; view: View }[] = [
   { digit: "1", view: "requests" },
   { digit: "2", view: "websockets" },
   { digit: "3", view: "metrics" },

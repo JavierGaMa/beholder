@@ -4,7 +4,7 @@ export type HostRule = { host: string; action: HostRuleAction; enabled: boolean 
 
 export type HostRuleStatus = HostRule & { hits: number };
 
-export type HostRulesSnapshot = { rules: HostRuleStatus[]; failing: string[] };
+export type HostRulesSnapshot = { rules: HostRuleStatus[]; failing: string[]; always: string[] };
 
 export const INVALID_HOST = "Enter a host like api.example.com or *.example.com";
 export const DUPLICATE_HOST = "That host already has a rule";
@@ -63,6 +63,7 @@ export function optimisticSnapshot(prev: HostRulesSnapshot, rules: HostRule[]): 
   const hits = new Map(prev.rules.map((r) => [r.host, r.hits]));
   const active = new Set(rules.filter((r) => r.enabled).map((r) => r.host));
   return {
+    ...prev,
     rules: rules.map((r) => ({ host: r.host, action: r.action, enabled: r.enabled, hits: hits.get(r.host) ?? 0 })),
     failing: prev.failing.filter((host) => !active.has(host)),
   };

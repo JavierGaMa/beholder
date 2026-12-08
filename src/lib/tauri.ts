@@ -63,7 +63,11 @@ let mockHostRules: { host: string; action: "skip" | "block"; enabled: boolean; h
 ];
 
 function hostRulesSnapshot() {
-  return { rules: mockHostRules, failing: ["login.example.com"] };
+  return {
+    rules: mockHostRules,
+    failing: ["login.example.com"],
+    always: ["www.google.com", "connectivitycheck.gstatic.com", "play.googleapis.com"],
+  };
 }
 
 async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
