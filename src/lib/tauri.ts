@@ -39,6 +39,12 @@ export async function pickApk(): Promise<string | null> {
   return typeof chosen === "string" ? chosen : null;
 }
 
+export async function pickScreenMapDestination(fileName: string): Promise<string | null> {
+  if (!isTauri) return null;
+  const { save } = await import("@tauri-apps/plugin-dialog");
+  return save({ defaultPath: fileName, filters: [{ name: "Screen map", extensions: ["json"] }] });
+}
+
 export async function openExternal(url: string): Promise<void> {
   if (!isTauri) {
     window.open(url, "_blank", "noopener");
@@ -53,6 +59,27 @@ const routesMock = createRoutesMock(typeof window === "undefined" ? "" : (window
 async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   if (ROUTE_MOCK_COMMANDS.includes(cmd)) return routesMock.invoke(cmd, args) as Promise<T>;
   switch (cmd) {
+    case "screenmap_screen":
+      return null as T;
+    case "screenmap_current":
+      return {
+        projectError: null,
+        map: {
+          version: 1,
+          app: "com.example.shop",
+          generatedAt: Date.now(),
+          screens: [
+            { name: "CART", navigator: "ShopNavigator", visits: 1, calls: [{ method: "POST", path: "/v1/orders", statuses: [201, 500], count: 2 }] },
+            { name: "HOME", navigator: "ShopNavigator", visits: 2, calls: [{ method: "GET", path: "/v1/products/{id}", statuses: [200], count: 5 }] },
+            { name: "SETTINGS", navigator: "ShopNavigator", visits: 0, calls: [] },
+          ],
+          transitions: [
+            { from: "CART", to: "HOME", count: 1, declared: false },
+            { from: "HOME", to: "CART", count: 1, declared: true },
+            { from: "HOME", to: "SETTINGS", count: 0, declared: true },
+          ],
+        },
+      } as T;
     case "adb_status":
       return "/opt/mock/adb" as T;
     case "list_devices":

@@ -1,3 +1,5 @@
+pub const MAX_RADIUS: u32 = 64;
+
 use serde::{Deserialize, Serialize};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -200,6 +202,8 @@ pub struct UiConfig {
     #[serde(default)]
     pub routes: RoutesConfig,
     #[serde(default)]
+    pub screenmap: bh_screenmap::Options,
+    #[serde(default)]
     pub window: WindowConfig,
 }
 
@@ -235,6 +239,7 @@ impl Default for UiConfig {
             metro: MetroConfig::default(),
             proxy: ProxyConfig::default(),
             routes: RoutesConfig::default(),
+            screenmap: bh_screenmap::Options::default(),
             window: WindowConfig::default(),
         }
     }
@@ -280,6 +285,8 @@ const PROXY_TLS_BYPASS_DOC: &str = "# tls_bypass_hosts = CONNECT tunnels to thes
 
 const ROUTES_DOC: &str = "# files = absolute paths of route files that redirect matching requests to\n# local services; every route starts disabled and is toggled in the Routes view\n";
 
+const SCREENMAP_DOC: &str = "# screen map built from captured traffic; app names the saved map (empty = the\n# focused app), hosts limits the mapped calls (empty = every host), project is\n# an optional absolute React Native project folder read for declared screens;\n# the remaining keys say which request reports screen views and how to read it\n";
+
 const WINDOW_OVERRIDE_DOC: &str = "# keys are optional per-field overrides; unset fields follow the theme's\n# curated look, so delete the section to return to it\n# sidebar_opacity = 86      # 0-100, 100 = solid\n# main_pane_glass = false   # also glaze the request panes\n# blur_radius = 30          # 0-64, desktop blur behind the glaze\n";
 
 pub fn config_path(app_data: &std::path::Path) -> PathBuf {
@@ -308,7 +315,7 @@ fn read(dir: &Path) -> Result<UiConfig, ConfigError> {
     config.window.blur_radius = config
         .window
         .blur_radius
-        .map(|v| v.min(crate::window_blur::MAX_RADIUS));
+        .map(|v| v.min(MAX_RADIUS));
     Ok(config)
 }
 
@@ -353,6 +360,7 @@ fn template(config: &UiConfig) -> Result<String, ConfigError> {
         ("metro", METRO_CAPTURE_DOC),
         ("proxy", PROXY_TLS_BYPASS_DOC),
         ("routes", ROUTES_DOC),
+        ("screenmap", SCREENMAP_DOC),
         ("window", WINDOW_OVERRIDE_DOC),
     ]
     .iter()
@@ -964,6 +972,51 @@ mod tests {
         let mut config = UiConfig::default();
         config.routes.files = vec!["/tmp/[window]/[routes]/a.json".into()];
         write_config(&dir, &config).unwrap();
+        assert_eq!(load(&dir).unwrap(), config);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn screenmap_defaults_when_section_missing() {
+        let dir = scratch("screenmap-default");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(config_path(&dir), "theme = \"carbon\"\n").unwrap();
+        let loaded = load(&dir).unwrap();
+        assert_eq!(loaded.screenmap, bh_screenmap::Options::default());
+        assert_eq!(loaded.screenmap.rule.signal_host, "api2.amplitude.com");
+        assert!(loaded.screenmap.project.is_none());
+        update(&dir, |c| c.routes.files.push("/r.json".into())).unwrap();
+        let raw = std::fs::read_to_string(config_path(&dir)).unwrap();
+        assert!(!raw.contains("screenmap"), "{raw}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn screenmap_section_reads_flat_keys_and_survives_rewrites() {
+        let dir = scratch("screenmap-section");
+        std::fs::create_dir_all(&dir).unwrap();
+        let section = "[screenmap]\n# mine\napp = \"com.test.app\"\nproject = \"/work/app\"\nhosts = [\"api.test\"]\nname_field = \"props.screen\"\n";
+        std::fs::write(config_path(&dir), section).unwrap();
+        let loaded = load(&dir).unwrap().screenmap;
+        assert_eq!(loaded.app, "com.test.app");
+        assert_eq!(loaded.project.as_deref(), Some("/work/app"));
+        assert_eq!(loaded.hosts, ["api.test"]);
+        assert_eq!(loaded.rule.name_field, "props.screen");
+        assert_eq!(loaded.rule.events, "events");
+        update(&dir, |c| c.theme = "carbon".into()).unwrap();
+        let raw = std::fs::read_to_string(config_path(&dir)).unwrap();
+        assert!(raw.contains(section), "{raw}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn screenmap_is_documented_in_a_new_config_file() {
+        let dir = scratch("screenmap-template");
+        let config = UiConfig::default();
+        write_config(&dir, &config).unwrap();
+        let raw = std::fs::read_to_string(config_path(&dir)).unwrap();
+        assert!(raw.contains("[screenmap]\n# screen map"), "{raw}");
+        assert!(raw.contains("signal_host = \"api2.amplitude.com\""));
         assert_eq!(load(&dir).unwrap(), config);
         std::fs::remove_dir_all(&dir).ok();
     }

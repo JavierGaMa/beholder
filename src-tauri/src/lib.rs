@@ -1,13 +1,9 @@
 mod apks;
 mod batch;
 mod commands;
-mod companion_session;
-mod config;
 mod console;
-mod discovery;
 mod metro;
-mod proxy_restore;
-mod routes;
+mod screenshots;
 mod state;
 mod window_blur;
 
@@ -22,12 +18,12 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .setup(|app| {
-            tauri::async_runtime::spawn(commands::retry_companion_stops(app.handle().clone()));
+            tauri::async_runtime::spawn(commands::capture::retry_companion_stops(app.handle().clone()));
             let agent_cfg = app
                 .path()
                 .app_local_data_dir()
                 .ok()
-                .and_then(|dir| config::load(&dir).ok())
+                .and_then(|dir| bh_config::load(&dir).ok())
                 .map(|c| c.agent)
                 .unwrap_or_default();
             let agent_store = Arc::new(bh_agent::AgentStore::new(bh_agent::AgentLimits {
@@ -35,6 +31,27 @@ pub fn run() {
                 console_lines: agent_cfg.console_lines,
                 max_body_chars: agent_cfg.max_body_chars,
             }));
+            if let Ok(dir) = app.path().app_local_data_dir() {
+                let options = bh_config::load(&dir).map(|c| c.screenmap).unwrap_or_default();
+                let screens = screenshots::screens_dir(&dir);
+                let handle = app.handle().clone();
+                agent_store.set_request_hook(move |request| {
+                    let Some(name) = bh_screenmap::latest_screen(request, &options.rule) else { return };
+                    let (handle, screens, app_id) = (handle.clone(), screens.clone(), options.app.clone());
+                    tauri::async_runtime::spawn(async move {
+                        let Some(state) = handle.try_state::<state::AppState>() else { return };
+                        let Some(serial) = state.active_serial.lock().await.clone() else { return };
+                        let _ = tauri::async_runtime::spawn_blocking(move || {
+                            let runner = bh_device::RealRunner::discover().map_err(|e| e.to_string())?;
+                            screenshots::capture(&runner, &serial, &screens, &app_id, &name)
+                        })
+                        .await;
+                    });
+                });
+                agent_store.set_screenmap_options(move || {
+                    bh_config::load(&dir).map(|c| c.screenmap).unwrap_or_default()
+                });
+            }
             let agent_token = bh_agent::generate_token();
             let mut agent_server = None;
             if agent_cfg.enabled {
@@ -64,7 +81,7 @@ pub fn run() {
                 server: tokio::sync::Mutex::new(agent_server),
                 token: agent_token,
             });
-            commands::spawn_agent_connections_task(app.handle().clone());
+            commands::agent::spawn_agent_connections_task(app.handle().clone());
 
             let handle = app.handle().clone();
             std::thread::spawn(move || {
@@ -78,7 +95,7 @@ pub fn run() {
                 .path()
                 .app_local_data_dir()
                 .ok()
-                .and_then(|dir| config::load(&dir).ok())
+                .and_then(|dir| bh_config::load(&dir).ok())
                 .map(|c| c.window)
                 .unwrap_or_default();
 
@@ -103,90 +120,93 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            commands::adb_status,
-            commands::list_apks,
-            commands::test_apks_list_url,
-            commands::set_apks_config,
-            commands::download_apk,
-            commands::install_apk,
-            commands::apks_download_dir,
-            commands::list_local_apks,
-            commands::reveal_apks_dir,
-            commands::reveal_apk,
-            commands::delete_apk,
-            commands::clear_apks_source,
-            commands::list_devices,
-            commands::current_proxy,
-            commands::list_avds,
-            commands::launch_avd,
-            commands::resolve_serial_for_avd,
-            commands::wait_booted,
-            commands::list_images,
-            commands::list_device_profiles,
-            commands::install_image,
-            commands::run_host_doctor,
-            commands::apply_host_fix,
-            commands::preview_shell_env,
-            commands::create_avd,
-            commands::probe_device,
-            commands::push_user_ca,
-            commands::open_security_settings,
-            commands::install_system_ca,
-            commands::run_doctor,
-            commands::apply_doctor_fix,
-            commands::clear_stale_proxies,
-            commands::capture_start,
-            commands::capture_stop,
-            commands::capture_health,
-            commands::capture_restart,
-            commands::full_cleanup,
-            commands::list_routes,
-            commands::reload_routes,
-            commands::set_route_enabled,
-            commands::set_all_routes_enabled,
-            commands::routes_health,
-            commands::discover_routes,
-            commands::connect_route_file,
-            commands::remove_route_file,
-            commands::format_curl,
-            commands::export_har,
-            commands::export_postman,
-            commands::export_bruno_folder,
-            commands::get_config,
-            commands::set_config,
-            commands::set_accent_color,
-            commands::reveal_config,
-            commands::console_start,
-            commands::console_stop,
-            commands::console_set_filter,
-            commands::console_apps,
-            commands::console_clear_buffer,
-            commands::console_export,
-            commands::console_shell_start,
-            commands::console_shell_stop,
-            commands::console_shell_input,
-            commands::console_shell_resize,
-            commands::agent_pin_request,
-            commands::agent_unpin_request,
-            commands::agent_pin_log,
-            commands::agent_clear_pins,
-            commands::agent_sync_snapshots,
-            commands::agent_set_focus_app,
-            commands::agent_set_enabled,
-            commands::agent_bridge_status,
-            commands::agent_mcp_config,
-            commands::list_app_databases,
-            commands::pull_database_snapshot,
-            commands::delete_snapshot,
-            commands::database_tables,
-            commands::database_schema,
-            commands::database_table_rows,
-            commands::run_db_query,
-            commands::run_db_mutation,
-            commands::apply_db_to_device,
-            commands::reveal_snapshot,
-            commands::export_snapshot,
-            commands::export_query_text,
+            commands::devices::adb_status,
+            commands::apks::list_apks,
+            commands::apks::test_apks_list_url,
+            commands::apks::set_apks_config,
+            commands::apks::download_apk,
+            commands::apks::install_apk,
+            commands::apks::apks_download_dir,
+            commands::apks::list_local_apks,
+            commands::apks::reveal_apks_dir,
+            commands::apks::reveal_apk,
+            commands::apks::delete_apk,
+            commands::apks::clear_apks_source,
+            commands::devices::list_devices,
+            commands::devices::current_proxy,
+            commands::devices::list_avds,
+            commands::devices::launch_avd,
+            commands::devices::resolve_serial_for_avd,
+            commands::devices::wait_booted,
+            commands::devices::list_images,
+            commands::devices::list_device_profiles,
+            commands::devices::install_image,
+            commands::doctor::run_host_doctor,
+            commands::doctor::apply_host_fix,
+            commands::doctor::preview_shell_env,
+            commands::devices::create_avd,
+            commands::devices::probe_device,
+            commands::devices::push_user_ca,
+            commands::devices::open_security_settings,
+            commands::devices::install_system_ca,
+            commands::doctor::run_doctor,
+            commands::doctor::apply_doctor_fix,
+            commands::devices::clear_stale_proxies,
+            commands::capture::capture_start,
+            commands::capture::capture_stop,
+            commands::capture::capture_health,
+            commands::capture::capture_restart,
+            commands::doctor::full_cleanup,
+            commands::routes::list_routes,
+            commands::routes::reload_routes,
+            commands::routes::set_route_enabled,
+            commands::routes::set_all_routes_enabled,
+            commands::routes::routes_health,
+            commands::routes::discover_routes,
+            commands::routes::connect_route_file,
+            commands::routes::remove_route_file,
+            commands::export::format_curl,
+            commands::agent::screenmap_current,
+            commands::agent::screenmap_save,
+            commands::agent::screenmap_screen,
+            commands::export::export_har,
+            commands::export::export_postman,
+            commands::export::export_bruno_folder,
+            commands::config::get_config,
+            commands::config::set_config,
+            commands::config::set_accent_color,
+            commands::config::reveal_config,
+            commands::console::console_start,
+            commands::console::console_stop,
+            commands::console::console_set_filter,
+            commands::console::console_apps,
+            commands::console::console_clear_buffer,
+            commands::console::console_export,
+            commands::console::console_shell_start,
+            commands::console::console_shell_stop,
+            commands::console::console_shell_input,
+            commands::console::console_shell_resize,
+            commands::agent::agent_pin_request,
+            commands::agent::agent_unpin_request,
+            commands::agent::agent_pin_log,
+            commands::agent::agent_clear_pins,
+            commands::agent::agent_sync_snapshots,
+            commands::agent::agent_set_focus_app,
+            commands::agent::agent_set_enabled,
+            commands::agent::agent_bridge_status,
+            commands::agent::agent_mcp_config,
+            commands::db::list_app_databases,
+            commands::db::pull_database_snapshot,
+            commands::db::delete_snapshot,
+            commands::db::database_tables,
+            commands::db::database_schema,
+            commands::db::database_table_rows,
+            commands::db::run_db_query,
+            commands::db::run_db_mutation,
+            commands::db::apply_db_to_device,
+            commands::db::reveal_snapshot,
+            commands::db::export_snapshot,
+            commands::db::export_query_text,
             window_blur::set_window_blur
         ])
         .build(tauri::generate_context!())
@@ -210,12 +230,12 @@ pub fn run() {
                         let dir = app_handle.path().app_local_data_dir().ok();
                         if through_companion {
                             if let Err(e) =
-                                companion_session::stop(&runner, dir.as_deref(), &serial)
+                                bh_capture::companion_session::stop(&runner, dir.as_deref(), &serial)
                             {
                                 eprintln!("{e}");
                             }
                         }
-                        proxy_restore::release_device(&runner, dir.as_deref(), &serial, port);
+                        bh_capture::proxy_restore::release_device(&runner, dir.as_deref(), &serial, port);
                     }
                 }
                 if let Some(console) = app_handle.try_state::<state::ConsoleState>() {
@@ -258,7 +278,7 @@ fn spawn_config_watcher(app: tauri::AppHandle, dir: std::path::PathBuf) {
         }
         std::thread::sleep(std::time::Duration::from_millis(200));
         while rx.try_recv().is_ok() {}
-        if let Ok(config) = config::load(&dir) {
+        if let Ok(config) = bh_config::load(&dir) {
             let _ = app.emit("config-changed", &config);
         }
     }

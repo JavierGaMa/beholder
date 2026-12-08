@@ -163,13 +163,14 @@ function Found({ step }: { step: StepOf<"found"> }) {
             <TriangleAlert size={14} aria-hidden="true" className="mt-0.5 shrink-0 text-warn" />
             <div className="min-w-0 text-txt">
               <p className="font-semibold">{`No ${chosen.label} services are running.`}</p>
-              {chosen.hint && (
+              {chosen.hint && isCommandHint(chosen.hint) && (
                 <p className="text-muted">
                   Start them with{" "}
                   <code className="break-all font-mono text-txt">{chosen.hint}</code>, or connect now and
                   start them later.
                 </p>
               )}
+              {chosen.hint && !isCommandHint(chosen.hint) && <p className="text-muted">{chosen.hint}</p>}
             </div>
           </div>
         )}
@@ -190,6 +191,12 @@ function Found({ step }: { step: StepOf<"found"> }) {
       </Footer>
     </form>
   );
+}
+
+const COMMAND_PREFIXES = ["make ", "npm ", "docker ", "./"];
+
+function isCommandHint(hint: string) {
+  return COMMAND_PREFIXES.some((prefix) => hint.startsWith(prefix));
 }
 
 function Spinner({ size }: { size?: number }) {

@@ -38,7 +38,7 @@ describe("shortcut catalog", () => {
 });
 
 describe("view shortcuts", () => {
-  it("maps digits 1 through 8 to the eight views in rail order", () => {
+  it("maps digits 1 through 9 to the nine views in rail order", () => {
     expect(VIEW_SHORTCUTS).toEqual([
       { digit: "1", view: "requests" },
       { digit: "2", view: "websockets" },
@@ -48,6 +48,7 @@ describe("view shortcuts", () => {
       { digit: "6", view: "apks" },
       { digit: "7", view: "database" },
       { digit: "8", view: "console" },
+      { digit: "9", view: "screenmap" },
     ]);
   });
 

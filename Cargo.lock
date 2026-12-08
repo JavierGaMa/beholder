@@ -327,13 +327,19 @@ checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
 name = "beholder"
 version = "0.13.0"
 dependencies = [
+ "base64 0.22.1",
  "bh-agent",
+ "bh-apks",
  "bh-ca",
+ "bh-capture",
+ "bh-config",
  "bh-console",
  "bh-core",
  "bh-db",
  "bh-device",
  "bh-proxy",
+ "bh-routes",
+ "bh-screenmap",
  "futures-util",
  "notify",
  "objc2",
@@ -368,7 +374,20 @@ dependencies = [
  "bh-console",
  "bh-core",
  "bh-db",
+ "bh-screenmap",
  "rusqlite",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "bh-apks"
+version = "0.1.0"
+dependencies = [
+ "bh-config",
+ "futures-util",
+ "reqwest 0.12.28",
  "serde",
  "serde_json",
  "tokio",
@@ -384,6 +403,29 @@ dependencies = [
  "rcgen",
  "thiserror 2.0.20",
  "x509-parser",
+]
+
+[[package]]
+name = "bh-capture"
+version = "0.1.0"
+dependencies = [
+ "bh-ca",
+ "bh-device",
+ "bh-proxy",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "bh-config"
+version = "0.1.0"
+dependencies = [
+ "bh-screenmap",
+ "serde",
+ "thiserror 2.0.20",
+ "toml 1.1.4+spec-1.1.0",
+ "toml_edit 0.25.13+spec-1.1.0",
 ]
 
 [[package]]
@@ -448,6 +490,30 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite",
+]
+
+[[package]]
+name = "bh-routes"
+version = "0.1.0"
+dependencies = [
+ "bh-config",
+ "bh-core",
+ "bh-proxy",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "bh-screenmap"
+version = "0.4.0"
+dependencies = [
+ "bh-core",
+ "png 0.17.16",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
 ]
 
 [[package]]

@@ -43,6 +43,24 @@ files = []                  # absolute paths of route files
 
 The **Routes** view can edit this list for you with **Connect services**, **Choose file…** and **Remove**. See [Local routes](/guide/routes) for the connect flow and the route file format.
 
+## Screen map
+
+```toml
+[screenmap]
+app = ""                    # name of the saved map, empty = focused app
+# project = "/path/to/app"  # React Native project read for declared screens
+hosts = []                  # hosts whose calls are mapped, empty = every host
+signal_host = "api2.amplitude.com"
+signal_path = "/2/httpapi"
+events = "events"           # dotted path to the array of events
+type_field = "event_type"
+type_value = "screen_viewed"
+name_field = "event_properties.title"
+time_field = "time"         # epoch milliseconds
+```
+
+The section is optional. See [Screen map](/guide/screen-map).
+
 ## Themes
 
 | Theme | Feel |

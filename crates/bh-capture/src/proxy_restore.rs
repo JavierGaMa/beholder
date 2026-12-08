@@ -24,7 +24,7 @@ fn store(dir: &Path, saved: &Saved) -> std::io::Result<()> {
 
 pub fn is_beholder_proxy(value: &str) -> bool {
     value.rsplit_once(':').is_some_and(|(host, _)| {
-        host == crate::metro::PROXY_HOST || host == crate::metro::DEVICE_PROXY_HOST
+        host == crate::hosts::PROXY_HOST || host == crate::hosts::DEVICE_PROXY_HOST
     })
 }
 
