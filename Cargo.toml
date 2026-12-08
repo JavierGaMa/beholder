@@ -1,6 +1,6 @@
 [workspace]
-members = ["src-tauri", "crates/bh-core", "crates/bh-ca", "crates/bh-device", "crates/bh-proxy", "crates/bh-console", "crates/bh-db", "crates/bh-agent", "crates/beholder-mcp", "crates/bh-screenmap"]
-default-members = ["src-tauri", "crates/bh-core", "crates/bh-ca", "crates/bh-device", "crates/bh-proxy", "crates/bh-console", "crates/bh-db", "crates/bh-agent", "crates/bh-screenmap"]
+members = ["src-tauri", "crates/bh-core", "crates/bh-ca", "crates/bh-device", "crates/bh-proxy", "crates/bh-console", "crates/bh-db", "crates/bh-agent", "crates/beholder-mcp", "crates/bh-screenmap", "crates/bh-config", "crates/bh-capture", "crates/bh-apks", "crates/bh-routes"]
+default-members = ["src-tauri", "crates/bh-core", "crates/bh-ca", "crates/bh-device", "crates/bh-proxy", "crates/bh-console", "crates/bh-db", "crates/bh-agent", "crates/bh-screenmap", "crates/bh-config", "crates/bh-capture", "crates/bh-apks", "crates/bh-routes"]
 resolver = "2"
 
 [workspace.dependencies]
@@ -16,6 +16,10 @@ bh-console = { path = "crates/bh-console" }
 bh-db = { path = "crates/bh-db" }
 bh-agent = { path = "crates/bh-agent" }
 bh-screenmap = { path = "crates/bh-screenmap" }
+bh-config = { path = "crates/bh-config" }
+bh-capture = { path = "crates/bh-capture" }
+bh-apks = { path = "crates/bh-apks" }
+bh-routes = { path = "crates/bh-routes" }
 portable-pty = "0.8"
 base64 = "0.22"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
