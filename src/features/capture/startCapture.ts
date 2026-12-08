@@ -11,3 +11,8 @@ export async function startCapture(serial: string, command = "capture_start"): P
   });
   useTraffic.getState().setCapture(true, port);
 }
+
+export async function stopCapture(): Promise<void> {
+  await invoke("capture_stop");
+  useTraffic.getState().setCapture(false);
+}

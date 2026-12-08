@@ -6,7 +6,7 @@ import { qError } from "../../lib/query";
 import { useAdbDevicesQuery, useInvalidateDevices } from "../../queries/devices";
 import { useAvdsQuery, useInvalidateEmulators } from "../../queries/emulators";
 import { buildTargetItems } from "./targetItems";
-import { startCapture } from "./startCapture";
+import { startCapture, stopCapture } from "./startCapture";
 import { useDeviceWizard } from "../devices/store";
 import { useCaptureHealthQuery, type CaptureCheckT } from "../../queries/captureHealth";
 import { useRoutesStatus } from "../../queries/routes";
@@ -88,13 +88,12 @@ export function CommandBar() {
     setError(null);
     try {
       if (captureOn) {
-        await invoke("capture_stop");
-        setCapture(false);
+        await stopCapture();
       } else if (targetSerial) {
         await startCapture(targetSerial);
       }
     } catch (e) {
-      setCapture(false);
+      if (!captureOn) setCapture(false);
       setError(String(e));
     } finally {
       setBusy(false);
