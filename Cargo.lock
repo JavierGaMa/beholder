@@ -384,6 +384,14 @@ dependencies = [
 [[package]]
 name = "bh-apks"
 version = "0.1.0"
+dependencies = [
+ "bh-config",
+ "futures-util",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "tokio",
+]
 
 [[package]]
 name = "bh-ca"
@@ -400,10 +408,25 @@ dependencies = [
 [[package]]
 name = "bh-capture"
 version = "0.1.0"
+dependencies = [
+ "bh-ca",
+ "bh-device",
+ "bh-proxy",
+ "serde",
+ "serde_json",
+ "tokio",
+]
 
 [[package]]
 name = "bh-config"
 version = "0.1.0"
+dependencies = [
+ "bh-screenmap",
+ "serde",
+ "thiserror 2.0.20",
+ "toml 1.1.4+spec-1.1.0",
+ "toml_edit 0.25.13+spec-1.1.0",
+]
 
 [[package]]
 name = "bh-console"
@@ -472,6 +495,15 @@ dependencies = [
 [[package]]
 name = "bh-routes"
 version = "0.1.0"
+dependencies = [
+ "bh-config",
+ "bh-core",
+ "bh-proxy",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "tokio",
+]
 
 [[package]]
 name = "bh-screenmap"
