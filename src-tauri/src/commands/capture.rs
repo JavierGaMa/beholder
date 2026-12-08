@@ -100,16 +100,19 @@ async fn start_capture(
             }
         }
     }
+    let mut was_active_serial = false;
     let previous_serial = {
         let mut active = state.active_serial.lock().await;
         if active.as_deref() == Some(serial) {
+            was_active_serial = true;
             None
         } else {
             active.take()
         }
     };
     if let Some(previous) = previous_serial {
-        bh_capture::proxy_restore::release_device(runner.as_ref(), Some(&dir), &previous, previous_port);
+        let ports: Vec<u16> = previous_port.into_iter().chain(Some(metro_cfg.port)).collect();
+        bh_capture::proxy_restore::release_device_ports(runner.as_ref(), Some(&dir), &previous, &ports);
     }
     if let Some(prev) = state.metro_task.lock().await.take() {
         prev.stop().await;
@@ -119,15 +122,18 @@ async fn start_capture(
     let proxy_serial = serial.to_string();
     let metro_port = metro.port;
     let proxy_dir = dir.clone();
-    let (avd, through_companion) = tokio::task::spawn_blocking(
+    let was_active = was_active_serial;
+    let setup = tokio::task::spawn_blocking(
         move || -> Result<(Option<String>, bool), String> {
-            match bh_capture::start::set_up_device(
+            match bh_capture::start::set_up_device_or_release(
                 proxy_runner.as_ref(),
                 &proxy_dir,
                 &proxy_serial,
                 port,
                 metro_port,
                 package,
+                was_active,
+                previous_port,
             )? {
                 bh_capture::start::DeviceSetup::Companion => Ok((None, true)),
                 bh_capture::start::DeviceSetup::Proxy => {
@@ -137,12 +143,24 @@ async fn start_capture(
         },
     )
     .await
-    .map_err(|e| e.to_string())??;
+    .map_err(|e| e.to_string())
+    .and_then(|r| r);
+    let (avd, through_companion) = match setup {
+        Ok(done) => done,
+        Err(e) => {
+            handle.stop().await;
+            *state.active_serial.lock().await = None;
+            if let Some(agent) = app.try_state::<crate::state::AgentState>() {
+                agent.store.set_capture(false);
+            }
+            return Err(e);
+        }
+    };
     *state.companion.lock().await = through_companion;
 
     let metro_task = crate::metro::spawn_metro_task(app.clone());
     if !bh_device::is_emulator_serial(serial) {
-        let task = crate::metro::spawn_tunnel_task(runner.clone(), serial.to_string(), port);
+        let task = crate::metro::spawn_tunnel_task(runner.clone(), serial.to_string(), port, metro_port);
         state.tunnel_task.lock().await.replace(task);
     }
 
@@ -172,6 +190,12 @@ async fn stop_capture(state: &AppState, app: &tauri::AppHandle) -> Result<(), St
     if let Some(tunnel_task) = state.tunnel_task.lock().await.take() {
         tunnel_task.stop().await;
     }
+    let metro_port = app
+        .path()
+        .app_local_data_dir()
+        .ok()
+        .and_then(|dir| bh_config::load(&dir).ok())
+        .map(|cfg| cfg.metro.port);
     let mut port = None;
     if let Some(handle) = state.proxy.lock().await.take() {
         port = Some(handle.port);
@@ -187,7 +211,8 @@ async fn stop_capture(state: &AppState, app: &tauri::AppHandle) -> Result<(), St
                 leftover =
                     bh_capture::companion_session::stop(runner.as_ref(), dir.as_deref(), &serial).err();
             }
-            bh_capture::proxy_restore::release_device(runner.as_ref(), dir.as_deref(), &serial, port);
+            let ports: Vec<u16> = port.into_iter().chain(metro_port).collect();
+            bh_capture::proxy_restore::release_device_ports(runner.as_ref(), dir.as_deref(), &serial, &ports);
         }
     }
     if let Some(agent) = app.try_state::<crate::state::AgentState>() {
@@ -200,7 +225,10 @@ async fn stop_capture(state: &AppState, app: &tauri::AppHandle) -> Result<(), St
 }
 
 #[tauri::command]
-pub async fn capture_health(state: State<'_, AppState>) -> Result<Vec<CaptureCheck>, String> {
+pub async fn capture_health(
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<Vec<CaptureCheck>, String> {
     let port = state.proxy.lock().await.as_ref().map(|h| h.port);
     let Some(port) = port else {
         return Ok(vec![bh_capture::checks::stopped_check()]);
@@ -219,7 +247,14 @@ pub async fn capture_health(state: State<'_, AppState>) -> Result<Vec<CaptureChe
     };
     let mut checks = vec![sink_status, proxy_status, device_status];
     if let Some(serial) = serial.filter(|s| !bh_device::is_emulator_serial(s)) {
-        checks.push(device_tunnel_check(&state, serial, port).await);
+        let metro_port = app
+            .path()
+            .app_local_data_dir()
+            .ok()
+            .and_then(|dir| bh_config::load(&dir).ok())
+            .map(|cfg| cfg.metro.port)
+            .unwrap_or_else(|| bh_config::MetroConfig::default().port);
+        checks.push(device_tunnel_check(&state, serial, port, metro_port).await);
     }
 
     Ok(checks)
@@ -232,9 +267,16 @@ async fn companion_check(state: &AppState, serial: String, port: u16) -> Capture
     }
 }
 
-async fn device_tunnel_check(state: &AppState, serial: String, port: u16) -> CaptureCheck {
+async fn device_tunnel_check(
+    state: &AppState,
+    serial: String,
+    port: u16,
+    metro_port: u16,
+) -> CaptureCheck {
     match state.get_runner().await {
-        Ok(runner) => bh_capture::checks::device_tunnel_check(runner, serial, port).await,
+        Ok(runner) => {
+            bh_capture::checks::device_tunnel_check(runner, serial, port, metro_port).await
+        }
         Err(e) => {
             bh_capture::checks::runner_failed_check("device-tunnel", "Device tunnel", e.to_string())
         }

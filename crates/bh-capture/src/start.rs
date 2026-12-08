@@ -111,9 +111,71 @@ pub fn set_up_device(
     Ok(DeviceSetup::Proxy)
 }
 
+pub fn set_up_device_or_release(
+    runner: &dyn CommandRunner,
+    dir: &Path,
+    serial: &str,
+    port: u16,
+    metro_port: u16,
+    package: Option<String>,
+    was_active: bool,
+    previous_port: Option<u16>,
+) -> Result<DeviceSetup, String> {
+    let result = set_up_device(runner, dir, serial, port, metro_port, package);
+    if result.is_err() && was_active {
+        let ports: Vec<u16> = previous_port
+            .into_iter()
+            .chain([port, metro_port])
+            .collect();
+        crate::proxy_restore::release_device_ports(runner, Some(dir), serial, &ports);
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn failing_start(was_active: bool) -> (bh_device::FakeRunner, std::path::PathBuf, Result<DeviceSetup, String>) {
+        let dir = std::env::temp_dir().join(format!(
+            "beholder-start-{}-{was_active}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        crate::proxy_restore::remember(&dir, "R5CT91", Some("corp:3128".into())).unwrap();
+        let runner = bh_device::FakeRunner::new();
+        runner.enqueue_fail("error: device offline");
+        for _ in 0..4 {
+            runner.enqueue_ok("");
+        }
+        let result =
+            set_up_device_or_release(&runner, &dir, "R5CT91", 9000, 8081, None, was_active, Some(8080));
+        (runner, dir, result)
+    }
+
+    #[test]
+    fn a_failed_restart_on_the_active_phone_restores_the_proxy_and_tunnels() {
+        let (runner, dir, result) = failing_start(true);
+        assert!(result.is_err());
+        let calls = runner.calls.lock().unwrap().clone();
+        let joined: Vec<String> = calls.iter().map(|c| c.join(" ")).collect();
+        assert!(joined.iter().any(|c| c.contains("http_proxy corp:3128")), "{joined:?}");
+        for port in ["8080", "9000", "8081"] {
+            assert!(
+                joined.iter().any(|c| c.ends_with(&format!("reverse --remove tcp:{port}"))),
+                "{port} {joined:?}"
+            );
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_failed_first_start_leaves_the_device_untouched() {
+        let (runner, dir, result) = failing_start(false);
+        assert!(result.is_err());
+        assert_eq!(runner.calls.lock().unwrap().len(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn an_explicit_port_is_kept() {

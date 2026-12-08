@@ -12,6 +12,7 @@ pub fn spawn_tunnel_task(
     runner: Arc<dyn CommandRunner>,
     serial: String,
     port: u16,
+    metro_port: u16,
 ) -> MetroTaskHandle {
     let (shutdown, mut rx) = tokio::sync::oneshot::channel::<()>();
     let join = tauri::async_runtime::spawn(async move {
@@ -24,7 +25,9 @@ pub fn spawn_tunnel_task(
                     let runner = runner.clone();
                     let serial = serial.clone();
                     let _ = tauri::async_runtime::spawn_blocking(move || {
-                        bh_device::AdbDevice::new(runner.as_ref(), &serial).reverse(port)
+                        let device = bh_device::AdbDevice::new(runner.as_ref(), &serial);
+                        let _ = device.reverse(metro_port);
+                        device.reverse(port)
                     })
                     .await;
                 }
@@ -118,14 +121,20 @@ mod tests {
     #[tokio::test]
     async fn tunnel_task_reissues_the_reverse_rule_and_stops() {
         let runner = Arc::new(bh_device::FakeRunner::new());
-        let task = spawn_tunnel_task(runner.clone(), "R5CT91".into(), 8080);
+        let task = spawn_tunnel_task(runner.clone(), "R5CT91".into(), 8080, 8081);
         tokio::time::sleep(Duration::from_millis(2300)).await;
         task.stop().await;
         let calls = runner.calls.lock().unwrap().clone();
         assert!(calls.len() >= 2, "{calls:?}");
-        assert!(calls
-            .iter()
-            .all(|c| c == &["-s", "R5CT91", "reverse", "tcp:8080", "tcp:8080"]));
+        for port in ["8080", "8081"] {
+            let rule = format!("tcp:{port}");
+            assert!(
+                calls
+                    .iter()
+                    .any(|c| c == &["-s", "R5CT91", "reverse", rule.as_str(), rule.as_str()]),
+                "{port} {calls:?}"
+            );
+        }
         tokio::time::sleep(Duration::from_millis(2300)).await;
         assert_eq!(runner.calls.lock().unwrap().len(), calls.len());
     }

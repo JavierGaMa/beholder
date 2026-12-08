@@ -235,7 +235,12 @@ pub fn run() {
                                 eprintln!("{e}");
                             }
                         }
-                        bh_capture::proxy_restore::release_device(&runner, dir.as_deref(), &serial, port);
+                        let metro_port = dir
+                            .as_deref()
+                            .and_then(|d| bh_config::load(d).ok())
+                            .map(|cfg| cfg.metro.port);
+                        let ports: Vec<u16> = port.into_iter().chain(metro_port).collect();
+                        bh_capture::proxy_restore::release_device_ports(&runner, dir.as_deref(), &serial, &ports);
                     }
                 }
                 if let Some(console) = app_handle.try_state::<state::ConsoleState>() {

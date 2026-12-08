@@ -115,14 +115,25 @@ pub async fn device_tunnel_check(
     runner: Arc<dyn CommandRunner>,
     serial: String,
     port: u16,
+    metro_port: u16,
 ) -> CaptureCheck {
     let read = tokio::task::spawn_blocking(move || {
-        bh_device::AdbDevice::new(runner.as_ref(), &serial).has_reverse(port)
+        let device = bh_device::AdbDevice::new(runner.as_ref(), &serial);
+        let proxy = device.has_reverse(port)?;
+        let metro = device.has_reverse(metro_port)?;
+        Ok::<_, bh_device::DeviceError>((proxy, metro))
     })
     .await;
     let (status, detail) = match read {
-        Ok(Ok(true)) => (CheckStatus::Ok, format!("adb reverse tcp:{port} is active")),
-        Ok(Ok(false)) => (CheckStatus::Fail, format!("adb reverse tcp:{port} is missing")),
+        Ok(Ok((true, true))) => (
+            CheckStatus::Ok,
+            format!("adb reverse tcp:{port} and tcp:{metro_port} are active"),
+        ),
+        Ok(Ok((true, false))) => (
+            CheckStatus::Fail,
+            format!("adb reverse tcp:{metro_port} is missing"),
+        ),
+        Ok(Ok((false, _))) => (CheckStatus::Fail, format!("adb reverse tcp:{port} is missing")),
         Ok(Err(e)) => (CheckStatus::Fail, e.to_string()),
         Err(e) => (CheckStatus::Fail, e.to_string()),
     };
@@ -203,6 +214,29 @@ mod tests {
         let closed = proxy_listener_check(port).await;
         assert!(matches!(closed.status, CheckStatus::Fail));
         assert_eq!(closed.fix.as_deref(), Some("Restart capture"));
+    }
+
+    fn reverse_list(ports: &[u16]) -> Arc<bh_device::FakeRunner> {
+        let runner = Arc::new(bh_device::FakeRunner::new());
+        for _ in 0..2 {
+            let listing: String = ports
+                .iter()
+                .map(|p| format!("host-19 tcp:{p} tcp:{p}\n"))
+                .collect();
+            runner.enqueue_ok(&listing);
+        }
+        runner
+    }
+
+    #[tokio::test]
+    async fn the_tunnel_check_fails_when_the_metro_reverse_is_missing() {
+        let both = device_tunnel_check(reverse_list(&[8080, 8081]), "R5CT91".into(), 8080, 8081).await;
+        assert!(matches!(both.status, CheckStatus::Ok));
+        let only_proxy = device_tunnel_check(reverse_list(&[8080]), "R5CT91".into(), 8080, 8081).await;
+        assert!(matches!(only_proxy.status, CheckStatus::Fail));
+        assert!(only_proxy.detail.contains("8081"), "{}", only_proxy.detail);
+        let none = device_tunnel_check(reverse_list(&[]), "R5CT91".into(), 8080, 8081).await;
+        assert!(none.detail.contains("8080"), "{}", none.detail);
     }
 
     #[test]
