@@ -107,7 +107,7 @@ pub async fn agent_set_enabled(
     enabled: bool,
 ) -> Result<(), String> {
     let dir = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
-    let (cfg, changed) = crate::config::update(&dir, |c| c.agent.enabled = enabled)
+    let (cfg, changed) = bh_config::update(&dir, |c| c.agent.enabled = enabled)
         .map_err(|e| e.to_string())?;
     if changed {
         let _ = app.emit("config-changed", &cfg);

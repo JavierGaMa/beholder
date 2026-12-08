@@ -6,7 +6,7 @@ use tauri::{Emitter, Manager, State};
 #[tauri::command]
 pub async fn list_apks(app: tauri::AppHandle) -> Result<Vec<crate::apks::ApkEntry>, String> {
     let dir = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
-    let cfg = crate::config::load(&dir).map_err(|e| e.to_string())?;
+    let cfg = bh_config::load(&dir).map_err(|e| e.to_string())?;
     if cfg.apks.list_url.trim().is_empty() {
         return Err(crate::apks::UNCONFIGURED_ERROR.to_string());
     }
@@ -24,7 +24,7 @@ pub async fn test_apks_list_url(
 pub async fn set_apks_config(app: tauri::AppHandle, list_url: String) -> Result<(), String> {
     let normalized = crate::apks::normalize_list_url(&list_url)?;
     let dir = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
-    let (next, changed) = crate::config::update(&dir, |c| c.apks.list_url = normalized)
+    let (next, changed) = bh_config::update(&dir, |c| c.apks.list_url = normalized)
         .map_err(|e| e.to_string())?;
     if changed {
         let _ = app.emit("config-changed", &next);
@@ -35,7 +35,7 @@ pub async fn set_apks_config(app: tauri::AppHandle, list_url: String) -> Result<
 #[tauri::command]
 pub async fn clear_apks_source(app: tauri::AppHandle) -> Result<(), String> {
     let dir = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
-    let (next, changed) = crate::config::update(&dir, |c| c.apks.list_url.clear())
+    let (next, changed) = bh_config::update(&dir, |c| c.apks.list_url.clear())
         .map_err(|e| e.to_string())?;
     if changed {
         let _ = app.emit("config-changed", &next);

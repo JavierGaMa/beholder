@@ -61,7 +61,7 @@ async fn start_capture(
 
     let port = bh_capture::start::pick_port(port)?;
     let cap = bh_capture::start::body_cap(body_cap);
-    let cfg = crate::config::load(&dir).ok();
+    let cfg = bh_config::load(&dir).ok();
     let metro_cfg = cfg.as_ref().map(|c| c.metro.clone()).unwrap_or_default();
     let route_files = cfg
         .as_ref()
@@ -70,7 +70,7 @@ async fn start_capture(
     state.refresh_routes(&route_files, true).await;
     let tls_bypass_hosts = cfg
         .map(|c| c.proxy.tls_bypass_hosts)
-        .unwrap_or_else(|| crate::config::ProxyConfig::default().tls_bypass_hosts);
+        .unwrap_or_else(|| bh_config::ProxyConfig::default().tls_bypass_hosts);
     let metro = bh_capture::start::metro_bypass(metro_cfg.port, metro_cfg.capture);
     let handle = bh_proxy::start_mitm(
         port,

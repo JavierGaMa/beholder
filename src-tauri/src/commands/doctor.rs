@@ -62,7 +62,7 @@ pub async fn full_cleanup(state: State<'_, AppState>, app: tauri::AppHandle) -> 
             .map(|d| d.serial)
             .collect();
         let _capturing = state.capture_lock.lock().await;
-        crate::companion_session::sweep(runner.as_ref(), &dir, &online, None);
+        bh_capture::companion_session::sweep(runner.as_ref(), &dir, &online, None);
     }
     if let Ok(ca) = bh_ca::load_or_create(&dir) {
         if let Ok(name) = bh_ca::system_cert_filename(&ca.cert_pem) {

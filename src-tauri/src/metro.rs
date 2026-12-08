@@ -87,7 +87,7 @@ async fn badge_loop(app: AppHandle, mut shutdown: tokio::sync::oneshot::Receiver
                     .path()
                     .app_local_data_dir()
                     .ok()
-                    .and_then(|dir| crate::config::load(&dir).ok())
+                    .and_then(|dir| bh_config::load(&dir).ok())
                     .map(|cfg| cfg.metro)
                     .unwrap_or_default();
                 let status = MetroStatus {

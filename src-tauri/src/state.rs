@@ -8,8 +8,8 @@ use tauri::Manager;
 use tokio::sync::Mutex as AsyncMutex;
 
 type RouteChange = Result<
-    (crate::discovery::RouteFilesUpdate, crate::config::UiConfig),
-    crate::discovery::RouteConfigError,
+    (bh_routes::discovery::RouteFilesUpdate, bh_config::UiConfig),
+    bh_routes::discovery::RouteConfigError,
 >;
 
 pub struct AppState {
@@ -22,7 +22,7 @@ pub struct AppState {
     pub companion: AsyncMutex<bool>,
     pub capture_lock: AsyncMutex<()>,
     pub routes: bh_proxy::SharedRoutes,
-    pub route_catalog: AsyncMutex<Option<crate::routes::RouteCatalog>>,
+    pub route_catalog: AsyncMutex<Option<bh_routes::routes::RouteCatalog>>,
 }
 
 impl AppState {
@@ -58,10 +58,10 @@ impl AppState {
         &self,
         paths: &[String],
         force: bool,
-    ) -> Vec<crate::routes::RouteFileStatus> {
+    ) -> Vec<bh_routes::routes::RouteFileStatus> {
         let mut catalog = self.route_catalog.lock().await;
-        crate::routes::refresh(&self.routes, &mut catalog, paths, force).await;
-        crate::routes::snapshot(&self.routes, &catalog)
+        bh_routes::routes::refresh(&self.routes, &mut catalog, paths, force).await;
+        bh_routes::routes::snapshot(&self.routes, &catalog)
     }
 
     pub async fn connect_route_file(
@@ -71,15 +71,15 @@ impl AppState {
         replaces: &[String],
     ) -> RouteChange {
         let mut catalog = self.route_catalog.lock().await;
-        let (update, config) = crate::discovery::connect(dir, path, replaces).await?;
-        crate::routes::apply(&self.routes, &mut catalog, &update.files, &update.reset).await;
+        let (update, config) = bh_routes::discovery::connect(dir, path, replaces).await?;
+        bh_routes::routes::apply(&self.routes, &mut catalog, &update.files, &update.reset).await;
         Ok((update, config))
     }
 
     pub async fn remove_route_file(&self, dir: &std::path::Path, path: &str) -> RouteChange {
         let mut catalog = self.route_catalog.lock().await;
-        let (update, config) = crate::discovery::remove(dir, path)?;
-        crate::routes::apply(&self.routes, &mut catalog, &update.files, &update.reset).await;
+        let (update, config) = bh_routes::discovery::remove(dir, path)?;
+        bh_routes::routes::apply(&self.routes, &mut catalog, &update.files, &update.reset).await;
         Ok((update, config))
     }
 

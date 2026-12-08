@@ -343,7 +343,7 @@ pub async fn clear_stale_proxies(
     } else {
         None
     };
-    let mut cleared = crate::companion_session::sweep(
+    let mut cleared = bh_capture::companion_session::sweep(
         runner.as_ref(),
         &dir,
         &online,
@@ -352,9 +352,9 @@ pub async fn clear_stale_proxies(
     for d in devices.iter().filter(|d| d.state == DeviceState::Online) {
         let device = bh_device::AdbDevice::new(runner.as_ref(), &d.serial);
         if let Ok(Some(proxy)) = ProxyConfigurator::current_proxy(&device) {
-            let saved = crate::proxy_restore::lookup(&dir, &d.serial).is_some();
-            if crate::proxy_restore::is_stale(&d.serial, &proxy, active, &port_alive, saved) {
-                crate::proxy_restore::release_device(runner.as_ref(), Some(&dir), &d.serial, None);
+            let saved = bh_capture::proxy_restore::lookup(&dir, &d.serial).is_some();
+            if bh_capture::proxy_restore::is_stale(&d.serial, &proxy, active, &port_alive, saved) {
+                bh_capture::proxy_restore::release_device(runner.as_ref(), Some(&dir), &d.serial, None);
                 cleared += 1;
             }
         }

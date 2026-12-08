@@ -1,13 +1,8 @@
 mod apks;
 mod batch;
 mod commands;
-mod companion_session;
-mod config;
 mod console;
-mod discovery;
 mod metro;
-mod proxy_restore;
-mod routes;
 mod screenshots;
 mod state;
 mod window_blur;
@@ -28,7 +23,7 @@ pub fn run() {
                 .path()
                 .app_local_data_dir()
                 .ok()
-                .and_then(|dir| config::load(&dir).ok())
+                .and_then(|dir| bh_config::load(&dir).ok())
                 .map(|c| c.agent)
                 .unwrap_or_default();
             let agent_store = Arc::new(bh_agent::AgentStore::new(bh_agent::AgentLimits {
@@ -37,7 +32,7 @@ pub fn run() {
                 max_body_chars: agent_cfg.max_body_chars,
             }));
             if let Ok(dir) = app.path().app_local_data_dir() {
-                let options = config::load(&dir).map(|c| c.screenmap).unwrap_or_default();
+                let options = bh_config::load(&dir).map(|c| c.screenmap).unwrap_or_default();
                 let screens = screenshots::screens_dir(&dir);
                 let handle = app.handle().clone();
                 agent_store.set_request_hook(move |request| {
@@ -54,7 +49,7 @@ pub fn run() {
                     });
                 });
                 agent_store.set_screenmap_options(move || {
-                    config::load(&dir).map(|c| c.screenmap).unwrap_or_default()
+                    bh_config::load(&dir).map(|c| c.screenmap).unwrap_or_default()
                 });
             }
             let agent_token = bh_agent::generate_token();
@@ -100,7 +95,7 @@ pub fn run() {
                 .path()
                 .app_local_data_dir()
                 .ok()
-                .and_then(|dir| config::load(&dir).ok())
+                .and_then(|dir| bh_config::load(&dir).ok())
                 .map(|c| c.window)
                 .unwrap_or_default();
 
@@ -235,12 +230,12 @@ pub fn run() {
                         let dir = app_handle.path().app_local_data_dir().ok();
                         if through_companion {
                             if let Err(e) =
-                                companion_session::stop(&runner, dir.as_deref(), &serial)
+                                bh_capture::companion_session::stop(&runner, dir.as_deref(), &serial)
                             {
                                 eprintln!("{e}");
                             }
                         }
-                        proxy_restore::release_device(&runner, dir.as_deref(), &serial, port);
+                        bh_capture::proxy_restore::release_device(&runner, dir.as_deref(), &serial, port);
                     }
                 }
                 if let Some(console) = app_handle.try_state::<state::ConsoleState>() {
@@ -283,7 +278,7 @@ fn spawn_config_watcher(app: tauri::AppHandle, dir: std::path::PathBuf) {
         }
         std::thread::sleep(std::time::Duration::from_millis(200));
         while rx.try_recv().is_ok() {}
-        if let Ok(config) = config::load(&dir) {
+        if let Ok(config) = bh_config::load(&dir) {
             let _ = app.emit("config-changed", &config);
         }
     }
