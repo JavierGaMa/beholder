@@ -62,11 +62,14 @@ let mockHostRules: { host: string; action: "skip" | "block"; enabled: boolean; h
   { host: "old.example.com", action: "skip", enabled: false, hits: 0 },
 ];
 
+let mockAlwaysHosts = ["www.google.com", "connectivitycheck.gstatic.com", "play.googleapis.com"];
+
 function hostRulesSnapshot() {
+  const ruled = new Set(mockHostRules.filter((r) => r.enabled).map((r) => r.host));
   return {
     rules: mockHostRules,
-    failing: ["login.example.com"],
-    always: ["www.google.com", "connectivitycheck.gstatic.com", "play.googleapis.com"],
+    failing: ["login.example.com"].filter((host) => !ruled.has(host)),
+    always: mockAlwaysHosts,
   };
 }
 
@@ -132,6 +135,7 @@ async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>): Promi
       mockHostRules = ((args?.rules as { host: string; action: "skip" | "block"; enabled: boolean }[]) ?? []).map(
         (r) => ({ ...r, hits: mockHostRules.find((m) => m.host === r.host)?.hits ?? 0 }),
       );
+      mockAlwaysHosts = (args?.always as string[] | undefined) ?? mockAlwaysHosts;
       return hostRulesSnapshot() as T;
     case "current_proxy":
       return null as T;

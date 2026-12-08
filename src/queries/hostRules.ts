@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { invoke } from "../lib/tauri";
 import { useTraffic } from "../store/traffic";
-import { optimisticSnapshot, toPayload, type HostRule, type HostRulesSnapshot } from "../features/hostRules/rules";
+import { optimisticSnapshot, toPayload, type HostRulesSnapshot, type HostRulesState } from "../features/hostRules/rules";
 
 export const HOST_RULES_POLL_MS = 2000;
 
@@ -22,7 +22,7 @@ export function useSetHostRules() {
   const client = useQueryClient();
   return useMutation({
     mutationKey: hostRulesMutationKey,
-    mutationFn: (rules: HostRule[]) => invoke<HostRulesSnapshot>("set_host_rules", { rules: toPayload(rules) }),
+    mutationFn: (state: HostRulesState) => invoke<HostRulesSnapshot>("set_host_rules", toPayload(state)),
     onMutate: async (rules) => {
       await client.cancelQueries({ queryKey: hostRulesQueryKey });
       const previous = client.getQueryData<HostRulesSnapshot>(hostRulesQueryKey);

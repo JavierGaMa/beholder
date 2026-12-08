@@ -57,18 +57,21 @@ describe("HostRulesPanelView", () => {
   });
 });
 
-describe("HostRulesPanelView always skipped hosts", () => {
-  it("lists the hosts configured in tls_bypass_hosts", () => {
-    const html = render({ rules: [], always: ["www.google.com", "play.googleapis.com"] });
-    expect(html).toContain("Always skipped");
-    expect(html).toContain("From tls_bypass_hosts in config.toml");
-    expect(html).toContain("www.google.com");
-    expect(html).toContain("play.googleapis.com");
-    expect(html).toContain("No rules yet.");
-    expect(html).not.toContain("Everything is being captured");
+describe("HostRulesPanelView built-in hosts", () => {
+  it("shows tls_bypass_hosts entries as editable rows in the same list", () => {
+    const html = render({ rules: [rules[0]], always: ["www.google.com", "play.googleapis.com"] });
+    expect(html.match(/role="switch" aria-checked="true"/g)).toHaveLength(3);
+    expect(html).toContain("3 of 3 on. Everything else is captured");
+    expect(html).toContain('aria-label="Turn off www.google.com"');
+    expect(html).toContain('aria-label="Remove play.googleapis.com"');
+    expect(html).toContain(">Skipped<");
+    expect(html).not.toContain("Always skipped");
+    expect(html).not.toContain("No rules yet");
   });
 
-  it("hides the list when nothing is configured", () => {
-    expect(render()).not.toContain("Always skipped");
+  it("makes every host name editable", () => {
+    const html = render({ always: ["www.google.com"] });
+    expect(html).toContain('aria-label="Rename *.b2clogin.com"');
+    expect(html).toContain('aria-label="Rename www.google.com"');
   });
 });

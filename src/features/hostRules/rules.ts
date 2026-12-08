@@ -4,6 +4,10 @@ export type HostRule = { host: string; action: HostRuleAction; enabled: boolean 
 
 export type HostRuleStatus = HostRule & { hits: number };
 
+export type HostRulesState = { rules: HostRule[]; always: string[] };
+
+export type HostRow = HostRuleStatus & { builtin: boolean };
+
 export type HostRulesSnapshot = { rules: HostRuleStatus[]; failing: string[]; always: string[] };
 
 export const INVALID_HOST = "Enter a host like api.example.com or *.example.com";
@@ -18,36 +22,67 @@ export function validateHost(input: string): { ok: true; host: string } | { ok: 
   return valid ? { ok: true, host } : { ok: false, error: INVALID_HOST };
 }
 
-export function addRule(
-  rules: HostRule[],
-  input: string,
-): { ok: true; rules: HostRule[] } | { ok: false; error: string } {
+type Change = { ok: true; state: HostRulesState } | { ok: false; error: string };
+
+function taken(state: HostRulesState, host: string): boolean {
+  return state.rules.some((r) => r.host.toLowerCase() === host) || state.always.some((h) => h.toLowerCase() === host);
+}
+
+export function rowsOf(snapshot: { rules: HostRuleStatus[]; always: string[] }): HostRow[] {
+  const ruled = new Set(snapshot.rules.map((r) => r.host));
+  return [
+    ...snapshot.rules.map((r) => ({ ...r, builtin: false })),
+    ...snapshot.always
+      .filter((host) => !ruled.has(host))
+      .map((host) => ({ host, action: "skip" as const, enabled: true, hits: 0, builtin: true })),
+  ];
+}
+
+export function addRule(state: HostRulesState, input: string): Change {
   const checked = validateHost(input);
   if (!checked.ok) return checked;
-  if (rules.some((r) => r.host.toLowerCase() === checked.host)) return { ok: false, error: DUPLICATE_HOST };
-  return { ok: true, rules: [...rules, { host: checked.host, action: "skip", enabled: true }] };
+  if (taken(state, checked.host)) return { ok: false, error: DUPLICATE_HOST };
+  return {
+    ok: true,
+    state: { ...state, rules: [...state.rules, { host: checked.host, action: "skip", enabled: true }] },
+  };
 }
 
-function update(rules: HostRule[], host: string, change: (r: HostRule) => HostRule): HostRule[] {
-  return rules.map((r) => (r.host === host ? change(r) : r));
+function update(state: HostRulesState, host: string, change: (r: HostRule) => HostRule): HostRulesState {
+  if (state.always.includes(host)) {
+    return {
+      rules: [...state.rules, change({ host, action: "skip", enabled: true })],
+      always: state.always.filter((h) => h !== host),
+    };
+  }
+  return { ...state, rules: state.rules.map((r) => (r.host === host ? change(r) : r)) };
 }
 
-export function toggleRule(rules: HostRule[], host: string): HostRule[] {
-  return update(rules, host, (r) => ({ ...r, enabled: !r.enabled }));
+export function toggleRule(state: HostRulesState, host: string): HostRulesState {
+  return update(state, host, (r) => ({ ...r, enabled: !r.enabled }));
 }
 
-export function switchAction(rules: HostRule[], host: string): HostRule[] {
-  return update(rules, host, (r) => ({ ...r, action: r.action === "skip" ? "block" : "skip" }));
+export function switchAction(state: HostRulesState, host: string): HostRulesState {
+  return update(state, host, (r) => ({ ...r, action: r.action === "skip" ? "block" : "skip" }));
 }
 
-export function removeRule(rules: HostRule[], host: string): HostRule[] {
-  return rules.filter((r) => r.host !== host);
+export function removeRule(state: HostRulesState, host: string): HostRulesState {
+  return { rules: state.rules.filter((r) => r.host !== host), always: state.always.filter((h) => h !== host) };
 }
 
-export function counterLabel(rule: HostRuleStatus): string {
-  if (!rule.enabled) return "Captured";
-  if (rule.hits === 0) return "Waiting";
-  return `${rule.hits} ${rule.action === "skip" ? "skipped" : "blocked"}`;
+export function renameRule(state: HostRulesState, host: string, input: string): Change {
+  const checked = validateHost(input);
+  if (!checked.ok) return checked;
+  if (checked.host === host.toLowerCase()) return { ok: true, state };
+  if (taken(state, checked.host)) return { ok: false, error: DUPLICATE_HOST };
+  return { ok: true, state: update(state, host, (r) => ({ ...r, host: checked.host })) };
+}
+
+export function counterLabel(row: HostRow): string {
+  if (!row.enabled) return "Captured";
+  if (row.builtin) return "Skipped";
+  if (row.hits === 0) return "Waiting";
+  return `${row.hits} ${row.action === "skip" ? "skipped" : "blocked"}`;
 }
 
 export function summaryLabel(rules: HostRule[]): string {
@@ -55,16 +90,19 @@ export function summaryLabel(rules: HostRule[]): string {
   return `${on} of ${rules.length} on. Everything else is captured`;
 }
 
-export function toPayload(rules: HostRule[]): HostRule[] {
-  return rules.map(({ host, action, enabled }) => ({ host, action, enabled }));
+export function toPayload(state: HostRulesState): HostRulesState {
+  return {
+    rules: state.rules.map(({ host, action, enabled }) => ({ host, action, enabled })),
+    always: state.always,
+  };
 }
 
-export function optimisticSnapshot(prev: HostRulesSnapshot, rules: HostRule[]): HostRulesSnapshot {
+export function optimisticSnapshot(prev: HostRulesSnapshot, state: HostRulesState): HostRulesSnapshot {
   const hits = new Map(prev.rules.map((r) => [r.host, r.hits]));
-  const active = new Set(rules.filter((r) => r.enabled).map((r) => r.host));
+  const active = new Set([...state.rules.filter((r) => r.enabled).map((r) => r.host), ...state.always]);
   return {
-    ...prev,
-    rules: rules.map((r) => ({ host: r.host, action: r.action, enabled: r.enabled, hits: hits.get(r.host) ?? 0 })),
+    rules: state.rules.map((r) => ({ host: r.host, action: r.action, enabled: r.enabled, hits: hits.get(r.host) ?? 0 })),
     failing: prev.failing.filter((host) => !active.has(host)),
+    always: state.always,
   };
 }

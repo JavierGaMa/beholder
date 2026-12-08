@@ -58,6 +58,21 @@ pub fn build_snapshot(proxy: &ProxyConfig, stats: &HostStats, capturing: bool) -
     }
 }
 
+pub fn split_hosts(
+    rules: Vec<HostRule>,
+    always: Vec<String>,
+) -> Result<(Vec<HostRule>, Vec<String>), String> {
+    let count = rules.len();
+    let extra = always.into_iter().map(|host| HostRule {
+        host,
+        action: HostAction::Skip,
+        enabled: true,
+    });
+    let mut all = bh_config::validate_rules(rules.into_iter().chain(extra).collect())?;
+    let always = all.split_off(count).into_iter().map(|r| r.host).collect();
+    Ok((all, always))
+}
+
 async fn snapshot(state: &AppState, proxy: &ProxyConfig) -> HostRulesSnapshot {
     let capturing = state.proxy.lock().await.is_some();
     build_snapshot(proxy, &state.host_stats, capturing)
@@ -78,10 +93,22 @@ pub async fn set_host_rules(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     rules: Vec<HostRule>,
+    always: Option<Vec<String>>,
 ) -> Result<HostRulesSnapshot, String> {
-    let rules = bh_config::validate_rules(rules)?;
+    let (rules, always) = match always {
+        Some(always) => {
+            let (rules, always) = split_hosts(rules, always)?;
+            (rules, Some(always))
+        }
+        None => (bh_config::validate_rules(rules)?, None),
+    };
     let dir = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
-    let (next, changed) = bh_config::update(&dir, |config| config.proxy.rules = rules)
+    let (next, changed) = bh_config::update(&dir, |config| {
+        config.proxy.rules = rules;
+        if let Some(always) = always {
+            config.proxy.tls_bypass_hosts = always;
+        }
+    })
         .map_err(|e| e.to_string())?;
     state.apply_host_rules(&next.proxy);
     if changed {
@@ -93,6 +120,27 @@ pub async fn set_host_rules(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn split_hosts_normalizes_both_lists() {
+        let (rules, always) = split_hosts(
+            vec![rule("API.Example.com", HostAction::Block, false)],
+            vec![" WWW.Google.com ".into()],
+        )
+        .unwrap();
+        assert_eq!(rules, vec![rule("api.example.com", HostAction::Block, false)]);
+        assert_eq!(always, vec!["www.google.com"]);
+    }
+
+    #[test]
+    fn split_hosts_rejects_invalid_and_repeated_hosts() {
+        assert!(split_hosts(Vec::new(), vec!["https://x".into()]).is_err());
+        assert!(split_hosts(
+            vec![rule("www.google.com", HostAction::Skip, true)],
+            vec!["WWW.google.com".into()]
+        )
+        .is_err());
+    }
 
     #[test]
     fn snapshot_lists_the_always_skipped_hosts() {

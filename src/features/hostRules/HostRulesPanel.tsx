@@ -11,11 +11,15 @@ import {
   addRule,
   counterLabel,
   removeRule,
+  renameRule,
+  rowsOf,
   summaryLabel,
   switchAction,
   toggleRule,
+  type HostRow,
   type HostRule,
   type HostRuleStatus,
+  type HostRulesState,
 } from "./rules";
 
 function RouteGlyph({ action, enabled }: { action: HostRule["action"]; enabled: boolean }) {
@@ -48,40 +52,103 @@ function RouteGlyph({ action, enabled }: { action: HostRule["action"]; enabled: 
   );
 }
 
+function HostName({ host, onRename }: { host: string; onRename: (input: string) => string | null }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  if (draft === null) {
+    return (
+      <button
+        type="button"
+        aria-label={`Rename ${host}`}
+        title="Click to rename"
+        onClick={() => setDraft(host)}
+        className="focus-ring min-w-0 cursor-text truncate rounded-[6px] px-1.5 py-1 text-left font-mono text-txt transition-colors hover:bg-surface-2 motion-reduce:transition-none"
+      >
+        {host}
+      </button>
+    );
+  }
+
+  function onKey(event: KeyboardEvent<HTMLInputElement>) {
+    if (event.key === "Escape") {
+      setDraft(null);
+      setError(null);
+      return;
+    }
+    if (event.key !== "Enter" || draft === null) return;
+    event.preventDefault();
+    const failed = onRename(draft);
+    setError(failed);
+    if (failed === null) setDraft(null);
+  }
+
+  return (
+    <div className="min-w-0">
+      <Input
+        mono
+        autoFocus
+        aria-label={`New name for ${host}`}
+        aria-invalid={error !== null}
+        value={draft}
+        onChange={(e) => {
+          setDraft(e.target.value);
+          setError(null);
+        }}
+        onKeyDown={onKey}
+        onBlur={() => {
+          setDraft(null);
+          setError(null);
+        }}
+        autoComplete="off"
+        spellCheck={false}
+      />
+      {error && (
+        <p role="alert" className="mt-1 text-[11px] text-danger">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
 function RuleRow({
   rule,
   onToggle,
   onSwitch,
   onRemove,
+  onRename,
 }: {
-  rule: HostRuleStatus;
+  rule: HostRow;
   onToggle: () => void;
   onSwitch: () => void;
   onRemove: () => void;
+  onRename: (input: string) => string | null;
 }) {
   return (
-    <li
-      className={clsx(
-        "grid grid-cols-[32px_52px_minmax(0,1fr)_96px_52px_28px] items-center gap-3 px-3 py-2 text-[12px]",
-        !rule.enabled && "opacity-50",
-      )}
-    >
+    <li className="grid grid-cols-[32px_52px_minmax(0,1fr)_96px_52px_28px] items-center gap-3 px-3 py-2 text-[12px]">
       <Toggle
         checked={rule.enabled}
         onChange={onToggle}
         label={`${rule.enabled ? "Turn off" : "Turn on"} ${rule.host}`}
-        className={!rule.enabled ? "opacity-100" : undefined}
       />
-      <RouteGlyph action={rule.action} enabled={rule.enabled} />
-      <span className="min-w-0 truncate font-mono text-txt" title={rule.host}>
-        {rule.host}
+      <span className={clsx("flex", !rule.enabled && "opacity-50")}>
+        <RouteGlyph action={rule.action} enabled={rule.enabled} />
       </span>
-      <span className="truncate text-right font-mono tabular-nums text-muted">{counterLabel(rule)}</span>
+      <span className={clsx("flex min-w-0", !rule.enabled && "opacity-50")}>
+        <HostName host={rule.host} onRename={onRename} />
+      </span>
+      <span className={clsx("truncate text-right font-mono tabular-nums text-muted", !rule.enabled && "opacity-50")}>
+        {counterLabel(rule)}
+      </span>
       <button
         type="button"
         onClick={onSwitch}
         aria-label={`Switch ${rule.host} to ${rule.action === "skip" ? "block" : "skip"}`}
-        className="focus-ring rounded-[6px] px-1.5 py-1 text-right text-[12px] font-medium text-muted transition-colors hover:text-txt motion-reduce:transition-none"
+        className={clsx(
+          "focus-ring rounded-[6px] px-1.5 py-1 text-right text-[12px] font-medium text-muted transition-colors hover:text-txt motion-reduce:transition-none",
+          !rule.enabled && "opacity-50",
+        )}
       >
         {rule.action === "skip" ? "Skip" : "Block"}
       </button>
@@ -97,9 +164,14 @@ function RuleRow({
   );
 }
 
-function appendRule(current: HostRule[], input: string): HostRule[] {
+function appendRule(current: HostRulesState, input: string): HostRulesState {
   const next = addRule(current, input);
-  return next.ok ? next.rules : current;
+  return next.ok ? next.state : current;
+}
+
+function renamed(current: HostRulesState, host: string, input: string): HostRulesState {
+  const next = renameRule(current, host, input);
+  return next.ok ? next.state : current;
 }
 
 export function HostRulesPanelView({
@@ -113,16 +185,18 @@ export function HostRulesPanelView({
   failing: string[];
   always: string[];
   error: string | null;
-  onCommit: (change: (current: HostRule[]) => HostRule[]) => void;
+  onCommit: (change: (current: HostRulesState) => HostRulesState) => void;
 }) {
   const [draft, setDraft] = useState("");
   const [inputError, setInputError] = useState<string | null>(null);
   const [chipError, setChipError] = useState<string | null>(null);
+  const state: HostRulesState = { rules, always };
+  const rows = rowsOf(state as { rules: HostRuleStatus[]; always: string[] });
 
   function submit(event: KeyboardEvent<HTMLInputElement>) {
     if (event.key !== "Enter") return;
     event.preventDefault();
-    const next = addRule(rules, draft);
+    const next = addRule(state, draft);
     if (!next.ok) {
       setInputError(next.error);
       return;
@@ -133,7 +207,7 @@ export function HostRulesPanelView({
   }
 
   function skipFailing(host: string) {
-    const next = addRule(rules, host);
+    const next = addRule(state, host);
     if (!next.ok) {
       setChipError(next.error);
       return;
@@ -142,13 +216,20 @@ export function HostRulesPanelView({
     onCommit((current) => appendRule(current, host));
   }
 
+  function rename(host: string, input: string): string | null {
+    const next = renameRule(state, host, input);
+    if (!next.ok) return next.error;
+    onCommit((current) => renamed(current, host, input));
+    return null;
+  }
+
   const shownError = inputError ?? chipError;
 
   return (
     <section aria-label="Host rules" className="flex flex-col gap-2 rounded-[10px] bg-surface-2/60 pb-1">
       <header className="flex min-w-0 flex-wrap items-baseline gap-x-3 px-3 pt-2">
         <h3 className="text-[12px] font-semibold text-txt">Host rules</h3>
-        <p className="min-w-0 truncate text-[11px] text-muted">{summaryLabel(rules)}</p>
+        <p className="min-w-0 truncate text-[11px] text-muted">{summaryLabel(rows)}</p>
       </header>
       <div className="px-3">
         <Input
@@ -193,37 +274,21 @@ export function HostRulesPanelView({
           ))}
         </div>
       )}
-      {rules.length === 0 ? (
-        <p className="px-3 pb-2 text-[12px] text-muted">
-          {always.length === 0 ? "No rules yet. Everything is being captured." : "No rules yet."}
-        </p>
+      {rows.length === 0 ? (
+        <p className="px-3 pb-2 text-[12px] text-muted">No rules yet. Everything is being captured.</p>
       ) : (
         <ul className="divide-y divide-line border-t border-line">
-          {rules.map((rule) => (
+          {rows.map((rule) => (
             <RuleRow
               key={rule.host}
               rule={rule}
               onToggle={() => onCommit((current) => toggleRule(current, rule.host))}
               onSwitch={() => onCommit((current) => switchAction(current, rule.host))}
               onRemove={() => onCommit((current) => removeRule(current, rule.host))}
+              onRename={(input) => rename(rule.host, input)}
             />
           ))}
         </ul>
-      )}
-      {always.length > 0 && (
-        <div className="flex flex-col gap-1.5 border-t border-line px-3 pb-2 pt-2">
-          <div className="flex flex-wrap items-baseline gap-x-3">
-            <h4 className="text-[12px] font-semibold text-txt">Always skipped</h4>
-            <p className="text-[11px] text-muted">From tls_bypass_hosts in config.toml</p>
-          </div>
-          <ul className="flex flex-col gap-1">
-            {always.map((host) => (
-              <li key={host} className="truncate font-mono text-[12px] text-muted" title={host}>
-                {host}
-              </li>
-            ))}
-          </ul>
-        </div>
       )}
     </section>
   );
@@ -232,7 +297,7 @@ export function HostRulesPanelView({
 export function HostRulesPanel() {
   const query = useHostRules();
   const save = useSetHostRules();
-  const pending = useRef<HostRule[] | null>(null);
+  const pending = useRef<HostRulesState | null>(null);
   if (query.isPending) return null;
   if (!query.data) return <ErrorBox message={qError(query.error) ?? "Could not load host rules"} />;
   return (
@@ -242,7 +307,7 @@ export function HostRulesPanel() {
       always={query.data.always}
       error={qError(save.error)}
       onCommit={(change) => {
-        const next = change(pending.current ?? query.data.rules);
+        const next = change(pending.current ?? { rules: query.data.rules, always: query.data.always });
         pending.current = next;
         save.mutate(next, {
           onSettled: () => {
