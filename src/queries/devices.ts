@@ -1,3 +1,4 @@
+import { useCallback } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { invoke } from "../lib/tauri";
 import type { Device } from "../store/types";
@@ -14,9 +15,12 @@ export function useAdbDevicesQuery() {
 
 export function useInvalidateDevices() {
   const queryClient = useQueryClient();
-  return () =>
-    Promise.all([
-      queryClient.invalidateQueries({ queryKey: ["adb-devices"] }),
-      queryClient.invalidateQueries({ queryKey: ["avds"] }),
-    ]);
+  return useCallback(
+    () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["adb-devices"] }),
+        queryClient.invalidateQueries({ queryKey: ["avds"] }),
+      ]),
+    [queryClient],
+  );
 }
