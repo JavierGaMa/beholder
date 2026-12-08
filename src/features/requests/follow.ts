@@ -7,6 +7,13 @@ export function shouldUnfollow(input: { distanceFromBottom: number; follow: bool
   return input.distanceFromBottom >= UNFOLLOW_DISTANCE_PX;
 }
 
+export function newIdsSince(order: number[], prevLastId: number | null): number[] {
+  if (order.length === 0) return [];
+  if (prevLastId == null) return order;
+  const at = order.lastIndexOf(prevLastId);
+  return at < 0 ? order : order.slice(at + 1);
+}
+
 export function followTarget<T>(rows: T[]): number | null {
   return rows.length === 0 ? null : rows.length - 1;
 }
