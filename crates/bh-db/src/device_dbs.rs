@@ -26,8 +26,13 @@ fn to_db_error(e: DeviceError) -> DbError {
     }
 }
 
+fn is_dot_segment(value: &str) -> bool {
+    value == "." || value == ".."
+}
+
 fn is_valid_component(value: &str, allow_hyphen: bool) -> bool {
     !value.is_empty()
+        && !is_dot_segment(value)
         && value.chars().all(|c| {
             c.is_ascii_alphanumeric() || matches!(c, '.' | '_') || (allow_hyphen && c == '-')
         })
@@ -43,6 +48,7 @@ fn ensure_component(kind: &str, value: &str, allow_hyphen: bool) -> Result<(), D
 
 fn is_valid_serial(value: &str) -> bool {
     !value.is_empty()
+        && !is_dot_segment(value)
         && value
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ':'))
@@ -427,6 +433,13 @@ fn pull_with_run_as(
     Ok(())
 }
 
+fn staging_dir(dir: &Path, db_name: &str) -> Result<PathBuf, DbError> {
+    let parent = dir
+        .parent()
+        .ok_or_else(|| DbError::Other(format!("invalid snapshot dir {}", dir.display())))?;
+    Ok(parent.join(format!(".{db_name}.pulling")))
+}
+
 pub fn pull_snapshot(
     runner: &dyn CommandRunner,
     serial: &str,
@@ -436,19 +449,41 @@ pub fn pull_snapshot(
 ) -> Result<SnapshotInfo, DbError> {
     let dir = snapshot_dir(dest_root, serial, package, db_name)?;
     let remote_base = format!("/data/data/{package}/databases/{db_name}");
-    if dir.exists() {
-        std::fs::remove_dir_all(&dir)
-            .map_err(|e| DbError::Other(format!("clear stale snapshot {}: {e}", dir.display())))?;
+    let staging = staging_dir(&dir, db_name)?;
+    if staging.exists() {
+        std::fs::remove_dir_all(&staging)
+            .map_err(|e| DbError::Other(format!("clear stale staging {}: {e}", staging.display())))?;
     }
-    std::fs::create_dir_all(&dir)
-        .map_err(|e| DbError::Other(format!("create snapshot dir {}: {e}", dir.display())))?;
+    std::fs::create_dir_all(&staging)
+        .map_err(|e| DbError::Other(format!("create snapshot dir {}: {e}", staging.display())))?;
 
-    if let Err(error) = pull_as_root(runner, serial, &remote_base, &dir, db_name) {
+    let pulled = pull_as_root(runner, serial, &remote_base, &staging, db_name).or_else(|error| {
         if is_emulator_serial(serial) || matches!(error, DbError::NotFound(_)) {
             return Err(error);
         }
-        pull_unprivileged(runner, serial, package, db_name, &dir)
-            .map_err(|strategies| with_strategies(error, &strategies))?;
+        pull_unprivileged(runner, serial, package, db_name, &staging)
+            .map_err(|strategies| with_strategies(error, &strategies))
+    });
+    if let Err(error) = pulled {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(error);
+    }
+
+    if dir.exists() {
+        if let Err(e) = std::fs::remove_dir_all(&dir) {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(DbError::Other(format!(
+                "clear stale snapshot {}: {e}",
+                dir.display()
+            )));
+        }
+    }
+    if let Err(e) = std::fs::rename(&staging, &dir) {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(DbError::Other(format!(
+            "install snapshot {}: {e}",
+            dir.display()
+        )));
     }
 
     let mut size_bytes = 0u64;
@@ -720,6 +755,7 @@ mod tests {
         runner.enqueue_ok("");
         let dest = std::env::temp_dir().join(format!("bh-db-pull-{}", std::process::id()));
         let dir = dest.join("emu").join("com.x").join("app.db");
+        let staging = dest.join("emu").join("com.x").join(".app.db.pulling");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("app.db"), b"stale").unwrap();
         std::fs::write(dir.join("app.db-wal"), b"stale-wal").unwrap();
@@ -740,7 +776,7 @@ mod tests {
                 "emu",
                 "pull",
                 "/data/data/com.x/databases/app.db",
-                &dir.join("app.db").to_string_lossy().to_string()
+                &staging.join("app.db").to_string_lossy().to_string()
             ]
         );
         assert_eq!(
@@ -750,7 +786,7 @@ mod tests {
                 "emu",
                 "pull",
                 "/data/data/com.x/databases/app.db-wal",
-                &dir.join("app.db-wal").to_string_lossy().to_string()
+                &staging.join("app.db-wal").to_string_lossy().to_string()
             ]
         );
         assert_eq!(
@@ -760,7 +796,7 @@ mod tests {
                 "emu",
                 "pull",
                 "/data/data/com.x/databases/app.db-shm",
-                &dir.join("app.db-shm").to_string_lossy().to_string()
+                &staging.join("app.db-shm").to_string_lossy().to_string()
             ]
         );
         let _ = std::fs::remove_dir_all(&dest);
@@ -859,6 +895,44 @@ mod tests {
         .unwrap_err();
         assert!(err.to_string().contains("invalid database name"));
         assert!(runner.calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn failed_pull_of_existing_snapshot_leaves_it_intact_and_no_temp_dir() {
+        let runner = FakeRunner::new();
+        runner.enqueue_fail("adb: error: failed to stat remote object: Permission denied");
+        runner.enqueue_fail("adbd cannot run as root in production builds");
+        let dest = std::env::temp_dir().join(format!("bh-db-keep2-{}", std::process::id()));
+        let dir = dest.join("emu").join("com.x").join("app.db");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("app.db"), b"previous").unwrap();
+
+        assert!(pull_snapshot(&runner, "emu", "com.x", "app.db", &dest).is_err());
+
+        assert_eq!(std::fs::read(dir.join("app.db")).unwrap(), b"previous");
+        let siblings = std::fs::read_dir(dir.parent().unwrap()).unwrap().count();
+        assert_eq!(siblings, 1);
+        let _ = std::fs::remove_dir_all(&dest);
+    }
+
+    #[test]
+    fn component_validation_rejects_dot_segments() {
+        let root = Path::new("/tmp/bh-db-dots");
+        for (serial, package, db) in [
+            ("emu", "..", ".."),
+            ("emu", ".", "app.db"),
+            ("emu", "com.x", ".."),
+            ("emu", "com.x", "."),
+            ("..", "com.x", "app.db"),
+            (".", "com.x", "app.db"),
+        ] {
+            assert!(
+                snapshot_dir(root, serial, package, db).is_err(),
+                "{serial}/{package}/{db}"
+            );
+        }
+        assert!(delete_snapshot("emu", "com.x", "..", root).is_err());
+        assert!(snapshot_dir(root, "emu", "com.x", "a..b.db").unwrap().starts_with(root));
     }
 
     #[test]
