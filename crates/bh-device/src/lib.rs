@@ -14,7 +14,10 @@ pub use avd::{
     parse_sdkmanager_images, parse_sdkmanager_images_for, read_apk_package, AvdManager,
     FakeSdkRunner, RealSdkRunner, SdkTool, SdkToolRunner,
 };
-pub use doctor::{apply_basic_fix, run_checks, CheckStatus, DoctorCheck, FixId};
+pub use doctor::{
+    apply_basic_fix, clock_skew_secs, host_now_millis, run_checks, run_checks_at, sync_clock,
+    CheckStatus, DoctorCheck, FixId, CLOCK_TOLERANCE_SECS,
+};
 pub use probe::{
     probe, root_access, tiers, DeviceProbe, RootAccess, Tier, TierState, TierStatus,
     COMPANION_PACKAGE, SU_GRANT_HINT,

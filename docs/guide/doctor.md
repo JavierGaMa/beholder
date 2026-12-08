@@ -16,6 +16,7 @@ The Doctor diagnoses a running emulator or a connected phone and repairs common 
 | HTTP proxy | The global proxy state, including the \#1 cause of "no internet" |
 | Private DNS | Encrypted DNS modes that hide traffic from inspection |
 | Beholder CA | The CA is present with the expected content |
+| Device clock | The device time is within 60 seconds of your Mac; otherwise HTTPS certificates are rejected |
 
 ## The dead-proxy check
 
@@ -23,6 +24,8 @@ The most common cause of an emulator with "no internet" is a global proxy pointi
 
 ## Fixes
 
-- **Fix** — per check (clear proxy, disable airplane mode, clear private DNS)
+- **Fix** — per check (clear proxy, disable airplane mode, clear private DNS, sync the device clock)
 - **Fix all issues** — applies every available fix and re-runs the checks
 - **Reboot** — last resort, reboots the emulator
+
+On emulators, Beholder also syncs the clock automatically when a capture starts and the difference exceeds 60 seconds. Phones are never changed automatically; use the **Fix** button.

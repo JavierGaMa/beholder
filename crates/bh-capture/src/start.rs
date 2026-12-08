@@ -55,6 +55,23 @@ pub fn metro_bypass(port: u16, capture_metro: bool) -> bh_proxy::MetroBypass {
     }
 }
 
+pub fn sync_emulator_clock(
+    runner: &dyn CommandRunner,
+    serial: &str,
+    host_millis: i64,
+) -> Option<String> {
+    if !bh_device::is_emulator_serial(serial) {
+        return None;
+    }
+    let skew = bh_device::clock_skew_secs(runner, serial, host_millis / 1000)?;
+    if skew.abs() <= bh_device::CLOCK_TOLERANCE_SECS {
+        return None;
+    }
+    bh_device::sync_clock(runner, serial, host_millis)
+        .err()
+        .map(|e| e.to_string())
+}
+
 pub fn set_up_device(
     runner: &dyn CommandRunner,
     dir: &Path,
@@ -63,6 +80,9 @@ pub fn set_up_device(
     metro_port: u16,
     package: Option<String>,
 ) -> Result<DeviceSetup, String> {
+    if let Some(e) = sync_emulator_clock(runner, serial, bh_device::host_now_millis()) {
+        eprintln!("emulator clock not synced for {serial}: {e}");
+    }
     let device = bh_device::AdbDevice::new(runner, serial);
     let companion_package = match package {
         Some(package) if !bh_device::is_emulator_serial(serial) => {
@@ -198,5 +218,59 @@ mod tests {
         assert!(metro_bypass(8081, false).enabled);
         assert!(!metro_bypass(8081, true).enabled);
         assert_eq!(metro_bypass(8081, true).port, 8081);
+    }
+
+    fn joined(runner: &bh_device::FakeRunner) -> Vec<String> {
+        runner.calls.lock().unwrap().iter().map(|c| c.join(" ")).collect()
+    }
+
+    #[test]
+    fn a_skewed_emulator_clock_is_synced_before_anything_else() {
+        let runner = bh_device::FakeRunner::new();
+        runner.enqueue_ok("1000000\n");
+        runner.enqueue_ok("");
+        runner.enqueue_ok("");
+        let warning = sync_emulator_clock(&runner, "emulator-5554", 1_100_000_000);
+        assert_eq!(warning, None);
+        assert_eq!(
+            joined(&runner),
+            vec![
+                "-s emulator-5554 shell date +%s",
+                "-s emulator-5554 shell settings put global auto_time 1",
+                "-s emulator-5554 shell cmd alarm set-time 1100000000",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_matching_emulator_clock_only_reads_the_time() {
+        let runner = bh_device::FakeRunner::new();
+        runner.enqueue_ok("1099999990\n");
+        assert_eq!(sync_emulator_clock(&runner, "emulator-5554", 1_100_000_000_000), None);
+        assert_eq!(joined(&runner), vec!["-s emulator-5554 shell date +%s"]);
+    }
+
+    #[test]
+    fn a_failed_sync_is_returned_as_a_warning_with_the_raw_output() {
+        let runner = bh_device::FakeRunner::new();
+        runner.enqueue_ok("1000\n");
+        runner.enqueue_fail("Error: denied");
+        let warning = sync_emulator_clock(&runner, "emulator-5554", 1_100_000_000_000).unwrap();
+        assert!(warning.contains("Error: denied"), "{warning}");
+    }
+
+    #[test]
+    fn a_physical_phone_clock_is_never_touched() {
+        let runner = bh_device::FakeRunner::new();
+        assert_eq!(sync_emulator_clock(&runner, "R5CT91", 1_100_000_000_000), None);
+        assert!(joined(&runner).is_empty());
+    }
+
+    #[test]
+    fn an_unreadable_emulator_clock_changes_nothing() {
+        let runner = bh_device::FakeRunner::new();
+        runner.enqueue_fail("error: closed");
+        assert_eq!(sync_emulator_clock(&runner, "emulator-5554", 1_100_000_000_000), None);
+        assert_eq!(joined(&runner).len(), 1);
     }
 }

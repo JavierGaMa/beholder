@@ -22,6 +22,22 @@ The app or browser does not trust the Beholder CA yet:
 2. Run **Doctor** and confirm the *Beholder CA* check passes
 3. Apps with certificate pinning (for example the Facebook app) reject any proxy by design — your own React Native app and the browser will not
 
+## Blank page or ERR_CERT_DATE_INVALID in a WebView
+
+The device clock is behind (or ahead of) your Mac, so the generated certificates look "not yet valid". This happens on emulators restored from an old snapshot with automatic time off.
+
+1. Open **Emulators → Doctor** and look at the *Device clock* check
+2. Click **Fix** to enable automatic time and set the clock to your Mac's time
+
+Manual equivalent:
+
+```bash
+adb shell settings put global auto_time 1
+adb shell cmd alarm set-time <epoch millis>
+```
+
+Beholder compares instants, so the time zone does not matter. Emulators are synced automatically on capture start; phones are only fixed from the Doctor.
+
 ## "adb root failed"
 
 - **Google Play image** — refuses root; recreate the emulator with a `google_apis` image from the wizard

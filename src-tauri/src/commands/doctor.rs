@@ -41,6 +41,7 @@ pub async fn apply_doctor_fix(
         "clear_proxy" => bh_device::FixId::ClearProxy,
         "disable_airplane" => bh_device::FixId::DisableAirplane,
         "clear_private_dns" => bh_device::FixId::ClearPrivateDns,
+        "sync_clock" => bh_device::FixId::SyncClock,
         "reboot" => bh_device::FixId::Reboot,
         other => return Err(format!("unknown fix: {other}")),
     };
