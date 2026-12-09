@@ -1,15 +1,24 @@
-export interface ScreenCall {
-  method: string;
-  path: string;
-  statuses: number[];
-  count: number;
+export type ElementKind = "testId" | "desc" | "text";
+
+export interface ScreenElement {
+  id: string;
+  kind: ElementKind;
+  taps: number;
+  bounds: [number, number, number, number] | null;
 }
 
 export interface Screen {
   name: string;
   navigator: string | null;
   visits: number;
-  calls: ScreenCall[];
+  firstSeen: number;
+  lastSeen: number;
+  elements: ScreenElement[];
+}
+
+export interface TransitionVia {
+  element: string;
+  count: number;
 }
 
 export interface Transition {
@@ -17,17 +26,60 @@ export interface Transition {
   to: string;
   count: number;
   declared: boolean;
+  via: TransitionVia[];
+}
+
+export interface Session {
+  id: number;
+  startedAt: number;
+  endedAt: number;
+  device: string;
+  newScreens: number;
+  newTaps: number;
 }
 
 export interface ScreenMap {
-  version: 1;
+  version: 2;
   app: string;
   generatedAt: number;
   screens: Screen[];
   transitions: Transition[];
+  sessions: Session[];
 }
 
 export interface ScreenMapStatus {
   map: ScreenMap;
   projectError: string | null;
+  steps: Record<string, string[]>;
+  live: boolean;
+  sessionStartedAt: number | null;
+  tapError: string | null;
 }
+
+export interface AppSummary {
+  app: string;
+  screens: number;
+  transitions: number;
+  elements: number;
+  sessions: number;
+  lastSeen: number;
+  live: boolean;
+  shots: string[];
+}
+
+export interface SessionRow {
+  app: string;
+  id: number;
+  startedAt: number;
+  endedAt: number;
+  device: string;
+  newScreens: number;
+  newTaps: number;
+}
+
+export interface ScreenMapApps {
+  apps: AppSummary[];
+  sessions: SessionRow[];
+}
+
+export type MapFilter = "all" | "unvisited" | "new";
