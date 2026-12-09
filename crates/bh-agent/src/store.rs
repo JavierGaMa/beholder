@@ -350,6 +350,12 @@ impl AgentStore {
         *self.screenmap_dir.lock().unwrap() = Some(dir);
     }
 
+    pub fn screenmap_screens_dir(&self, app: &str) -> Option<PathBuf> {
+        let maps = self.screenmap_dir.lock().unwrap().clone()?;
+        let screens = maps.parent()?.join("screens");
+        bh_screenmap::screens::screen_file(&screens, app, "").parent().map(PathBuf::from)
+    }
+
     pub fn screenmap_begin(&self, device: &str, package: Option<String>) {
         self.screenmap_flush();
         let mut state = self.screenmap_state.lock().unwrap();
@@ -556,6 +562,48 @@ impl AgentStore {
             }
         }
         Ok(())
+    }
+
+    pub fn screenmap_requests(&self, app: &str, screen: &str) -> Vec<u64> {
+        let rule = (self.screenmap_options.lock().unwrap())().rule;
+        let current = self.screenmap_app();
+        let (windows, clock) = {
+            let state = self.screenmap_state.lock().unwrap();
+            let Some(session) = state.session.as_ref() else { return Vec::new() };
+            if current.is_empty() || current != app {
+                return Vec::new();
+            }
+            let mut marks: Vec<(f64, &str)> = session
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    bh_screenmap::Event::Screen { time, name } => Some((*time, name.as_str())),
+                    _ => None,
+                })
+                .collect();
+            marks.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let windows: Vec<(f64, f64)> = marks
+                .iter()
+                .enumerate()
+                .filter(|(_, (_, name))| *name == screen)
+                .map(|(i, (time, _))| (*time, marks.get(i + 1).map(|next| next.0).unwrap_or(f64::INFINITY)))
+                .collect();
+            (windows, state.clock)
+        };
+        if windows.is_empty() {
+            return Vec::new();
+        }
+        self.exchanges
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|ex| bh_screenmap::signals(&ex.request, &rule).is_empty())
+            .filter(|ex| {
+                let at = ex.request.started_at + clock;
+                windows.iter().any(|(from, to)| at >= *from && at < *to)
+            })
+            .map(|ex| ex.id)
+            .collect()
     }
 
     fn declared(&self, project: &str) -> Result<bh_screenmap::ScreenMap, String> {
@@ -1279,6 +1327,85 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    fn plain(id: u64, at: f64) -> TrafficEvent {
+        TrafficEvent::ExchangeStarted {
+            id,
+            request: HttpRequest {
+                method: "GET".into(),
+                url: "https://a.dev/x".into(),
+                host: "a.dev".into(),
+                path: "/x".into(),
+                headers: vec![],
+                body: None,
+                started_at: at,
+                routed: None,
+            },
+        }
+    }
+
+    #[test]
+    fn requests_are_scoped_to_the_visit_window_of_the_screen() {
+        let s = named("com.app");
+        s.screenmap_begin("d", None);
+        s.ingest_traffic(&signal(1, "HOME", 1000.0));
+        s.ingest_traffic(&plain(10, 1500.0));
+        s.ingest_traffic(&plain(11, 1900.0));
+        s.ingest_traffic(&signal(2, "CART", 2000.0));
+        s.ingest_traffic(&plain(12, 2500.0));
+        assert_eq!(s.screenmap_requests("com.app", "HOME"), vec![10, 11]);
+        assert_eq!(s.screenmap_requests("com.app", "CART"), vec![12]);
+        assert!(s.screenmap_requests("com.app", "NOPE").is_empty());
+    }
+
+    #[test]
+    fn two_visits_to_the_same_screen_both_count() {
+        let s = named("com.app");
+        s.screenmap_begin("d", None);
+        s.ingest_traffic(&signal(1, "HOME", 1000.0));
+        s.ingest_traffic(&plain(10, 1100.0));
+        s.ingest_traffic(&signal(2, "CART", 2000.0));
+        s.ingest_traffic(&plain(11, 2100.0));
+        s.ingest_traffic(&signal(3, "HOME", 3000.0));
+        s.ingest_traffic(&plain(12, 3100.0));
+        assert_eq!(s.screenmap_requests("com.app", "HOME"), vec![10, 12]);
+    }
+
+    #[test]
+    fn requests_apply_the_device_clock_offset() {
+        let s = named("com.app");
+        s.screenmap_begin("d", None);
+        s.screenmap_set_clock(500.0);
+        s.ingest_traffic(&signal(1, "HOME", 1000.0));
+        s.ingest_traffic(&signal(2, "CART", 2000.0));
+        s.ingest_traffic(&plain(10, 600.0));
+        s.ingest_traffic(&plain(11, 1600.0));
+        assert_eq!(s.screenmap_requests("com.app", "HOME"), vec![10]);
+        assert_eq!(s.screenmap_requests("com.app", "CART"), vec![11]);
+    }
+
+    #[test]
+    fn requests_exclude_the_signal_requests_themselves() {
+        let s = named("com.app");
+        s.screenmap_begin("d", None);
+        s.ingest_traffic(&signal(1, "HOME", 1000.0));
+        s.ingest_traffic(&plain(10, 1100.0));
+        s.ingest_traffic(&signal(2, "HOME", 1200.0));
+        assert_eq!(s.screenmap_requests("com.app", "HOME"), vec![10]);
+    }
+
+    #[test]
+    fn requests_are_empty_for_other_apps_and_without_a_session() {
+        let s = named("com.app");
+        s.ingest_traffic(&signal(1, "HOME", 1000.0));
+        s.ingest_traffic(&plain(10, 1100.0));
+        assert!(s.screenmap_requests("com.app", "HOME").is_empty());
+        s.screenmap_begin("d", None);
+        s.ingest_traffic(&signal(2, "HOME", 2000.0));
+        s.ingest_traffic(&plain(11, 2100.0));
+        assert!(s.screenmap_requests("com.other", "HOME").is_empty());
+        assert_eq!(s.screenmap_requests("com.app", "HOME"), vec![11]);
+    }
+
     #[test]
     fn declared_screens_are_merged_only_into_the_configured_or_live_app() {
         let root = scratch("declared");
@@ -1583,5 +1710,18 @@ mod tests {
         s.agent_conn_open();
         let second = s.connections().last_seen_ms;
         assert!(second >= first);
+    }
+
+    #[test]
+    fn screens_dir_follows_the_maps_dir_and_the_screenshot_folder_name() {
+        let s = AgentStore::new(AgentLimits::default());
+        assert_eq!(s.screenmap_screens_dir("com.a"), None);
+        let root = std::env::temp_dir().join(format!("bh-agent-shots-{}", std::process::id()));
+        s.set_screenmap_dir(root.join("maps"));
+        assert_eq!(
+            s.screenmap_screens_dir("com.a"),
+            Some(root.join("screens").join(bh_screenmap::screens::key("com.a")))
+        );
+        assert_eq!(s.screenmap_screens_dir(""), Some(root.join("screens").join("_")));
     }
 }

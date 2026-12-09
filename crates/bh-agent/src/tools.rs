@@ -49,7 +49,11 @@ pub const TOOL_CATALOG: &[ToolSpec] = &[
     },
     ToolSpec {
         name: "beholder_screenmap",
-        description: "Screen map of the current capture: screens, the calls each one makes (method, normalized path, statuses) and the transitions between them. No bodies, hosts or query strings.",
+        description: "Screen map of an app, built from taps and screen views and grown across capture sessions: its screens, the element tapped for each transition, elements tapped and not tapped per screen, the steps to reach each screen, and the folder holding the screenshots. Defaults to the live app, or pass app for another mapped app.",
+    },
+    ToolSpec {
+        name: "beholder_screenmaps",
+        description: "Lists the apps that have a screen map and the most recent capture sessions. Call it to find the app name for beholder_screenmap.",
     },
 ];
 

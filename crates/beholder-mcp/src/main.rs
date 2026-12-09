@@ -103,7 +103,15 @@ fn tools_descriptor() -> Value {
             },
             {
                 "name": "beholder_screenmap",
-                "description": "Screen map of the current capture: screens, the calls each one makes (method, normalized path, statuses) and the transitions between them. No bodies, hosts or query strings.",
+                "description": "Screen map of an app, built from taps and screen views and grown across capture sessions: its screens, the element tapped for each transition, elements tapped and not tapped per screen, the steps to reach each screen, and the folder holding the screenshots. Defaults to the live app, or pass app for another mapped app.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": { "app": { "type": "string" } }
+                }
+            },
+            {
+                "name": "beholder_screenmaps",
+                "description": "Lists the apps that have a screen map and the most recent capture sessions. Call it to find the app name for beholder_screenmap.",
                 "inputSchema": { "type": "object", "properties": {} }
             }
         ]
@@ -132,6 +140,13 @@ async fn handle_message(method: &str, params: Option<Value>) -> Result<Value, Va
             }
         }
         _ => Err(json!({ "code": -32601, "message": "method_not_found" })),
+    }
+}
+
+fn screenmap_path(args: &Value) -> String {
+    match args.get("app").and_then(Value::as_str).filter(|a| !a.is_empty()) {
+        Some(app) => format!("/screenmap?app={}", encode(app)),
+        None => "/screenmap".to_string(),
     }
 }
 
@@ -180,7 +195,8 @@ async fn tool_call(name: &str, args: &Value) -> Result<String, String> {
         "beholder_to_curl" => api_get(&format!("/curl?id={id}")).await.map(|v| v.to_string()),
         "beholder_locate" => locate(id).await.map(|v| v.to_string()),
         "beholder_metrics" => api_get("/metrics").await.map(|v| v.to_string()),
-        "beholder_screenmap" => api_get("/screenmap").await.map(|v| v.to_string()),
+        "beholder_screenmap" => api_get(&screenmap_path(args)).await.map(|v| v.to_string()),
+        "beholder_screenmaps" => api_get("/screenmap/apps").await.map(|v| v.to_string()),
         "beholder_snapshots" => api_get("/snapshots").await.map(|v| v.to_string()),
         "beholder_snapshot" => {
             let sid = args.get("id").and_then(Value::as_str).unwrap_or("");
@@ -445,10 +461,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tools_list_has_eleven_tools() {
+    async fn tools_list_has_twelve_tools() {
         let res = handle_message("tools/list", None).await.unwrap();
         let tools = res["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 11);
+        assert_eq!(tools.len(), 12);
         let names: Vec<&str> = tools
             .iter()
             .filter_map(|t| t.get("name").and_then(Value::as_str))
@@ -465,6 +481,7 @@ mod tests {
             "beholder_snapshot",
             "beholder_db_query",
             "beholder_screenmap",
+            "beholder_screenmaps",
         ] {
             assert!(names.contains(&expected), "missing tool: {expected}");
         }
@@ -497,6 +514,13 @@ mod tests {
         assert_eq!(res["isError"], true);
         assert_eq!(res["content"][0]["type"], "text");
         assert_eq!(res["content"][0]["text"], "unknown tool: nope");
+    }
+
+    #[test]
+    fn screenmap_path_passes_the_app_encoded() {
+        assert_eq!(screenmap_path(&json!({})), "/screenmap");
+        assert_eq!(screenmap_path(&json!({ "app": "" })), "/screenmap");
+        assert_eq!(screenmap_path(&json!({ "app": "com.a b" })), "/screenmap?app=com.a%20b");
     }
 
     #[test]
