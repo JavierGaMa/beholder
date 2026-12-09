@@ -90,6 +90,15 @@ describe("screen map mock", () => {
     expect(fleet.sessionStartedAt).toBeNull();
   });
 
+  it("lists request ids for the live app only", async () => {
+    const { createScreenMapMock } = await import("./mock");
+    const mock = createScreenMapMock(() => NOW);
+    const ids = (await mock.invoke("screenmap_requests", { app: "com.example.shop", screen: "HOME" })) as number[];
+    expect(ids.length).toBeGreaterThan(0);
+    expect(ids.every((id) => Number.isInteger(id))).toBe(true);
+    expect(await mock.invoke("screenmap_requests", { app: "com.example.fleet", screen: "HOME" })).toEqual([]);
+  });
+
   it("saves, resets and serves no screenshots", async () => {
     const { createScreenMapMock } = await import("./mock");
     const mock = createScreenMapMock(() => NOW);

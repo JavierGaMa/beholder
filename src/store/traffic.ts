@@ -2,6 +2,7 @@ import { create } from "zustand";
 import type { HttpExchange, TrafficEvent, WsEvent } from "./types";
 import type { UiConfig } from "../lib/theme/config-types";
 import { hitKey } from "../features/routes/routes";
+import type { ScreenFilter } from "../features/requests/filters";
 
 export const MAX_EXCHANGES = 2000;
 export const MAX_WS_FRAMES = 500;
@@ -71,6 +72,9 @@ interface TrafficState {
   setTargetPackage: (packageName: string | null) => void;
   onboarding: OnboardingTarget | null;
   pendingSelectId: number | null;
+  screenFilter: ScreenFilter | null;
+  openScreenRequests: (screen: string, ids: number[]) => void;
+  clearScreenFilter: () => void;
   requestSelect: (id: number) => void;
   setPendingSelectId: (id: number | null) => void;
   setActiveView: (v: View) => void;
@@ -112,6 +116,9 @@ export const useTraffic = create<TrafficState>((set) => ({
   setTargetPackage: (targetPackage) => set({ targetPackage }),
   onboarding: null,
   pendingSelectId: null,
+  screenFilter: null,
+  openScreenRequests: (screen, ids) => set({ screenFilter: { screen, ids }, activeView: "requests" }),
+  clearScreenFilter: () => set({ screenFilter: null }),
   requestSelect: (id) => set({ pendingSelectId: id, activeView: "requests" }),
   setPendingSelectId: (id) => set({ pendingSelectId: id }),
   setActiveView: (v) => set({ activeView: v }),
@@ -142,6 +149,7 @@ export const useTraffic = create<TrafficState>((set) => ({
       sessionBytesOut: 0,
       sessionFailed: 0,
       routedHits: new Map(),
+      screenFilter: null,
     }),
   ingest: (events) =>
     set((s) => {

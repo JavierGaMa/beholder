@@ -218,6 +218,7 @@ pub fn run() {
             commands::agent::screenmap_current,
             commands::agent::screenmap_save,
             commands::agent::screenmap_reset,
+            commands::agent::screenmap_requests,
             commands::agent::screenmap_screen,
             commands::export::export_har,
             commands::export::export_postman,

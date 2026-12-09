@@ -155,7 +155,7 @@ export function AppMap({ app, onBack }: { app: string; onBack: () => void }) {
           <ScreenGraph map={map} selected={selected} filter={filter} sessionStartedAt={sessionStartedAt} onSelect={setSelected} />
           {current != null && (
             <aside aria-label="Screen details" className="flex w-[320px] shrink-0 flex-col border-l border-line">
-              <ScreenDetails map={map} screen={current} steps={status?.steps[current.name]} onClose={() => setSelected(null)} />
+              <ScreenDetails map={map} screen={current} steps={status?.steps[current.name]} live={live} onClose={() => setSelected(null)} />
             </aside>
           )}
         </div>

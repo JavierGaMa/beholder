@@ -12,6 +12,17 @@ export interface Filters {
   localOnly: boolean;
 }
 
+export interface ScreenFilter {
+  screen: string;
+  ids: number[];
+}
+
+export function applyScreenFilter(exchanges: HttpExchange[], filter: ScreenFilter | null): HttpExchange[] {
+  if (filter == null) return exchanges;
+  const ids = new Set(filter.ids);
+  return exchanges.filter((ex) => ids.has(ex.id));
+}
+
 export function isFailed(ex: HttpExchange): boolean {
   if (ex.error != null) return true;
   const status = ex.response?.status ?? null;

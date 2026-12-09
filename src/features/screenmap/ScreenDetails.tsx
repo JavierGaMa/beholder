@@ -1,7 +1,8 @@
-import { Copy, X } from "lucide-react";
+import { Copy, ListTree, X } from "lucide-react";
 import { Button } from "../../components/ui/Button";
 import { toast } from "../../components/ui/toast";
-import { useScreenshot } from "../../queries/screenmap";
+import { useScreenRequests, useScreenshot } from "../../queries/screenmap";
+import { useTraffic } from "../../store/traffic";
 import { leadsTo, plural, relativeTime, stepsText, tappedElements } from "./summary";
 import type { Screen, ScreenElement, ScreenMap } from "./types";
 
@@ -72,14 +73,18 @@ export function ScreenDetails({
   screen,
   steps,
   now = Date.now(),
+  live = false,
   onClose,
 }: {
   map: ScreenMap;
   screen: Screen;
   steps: string[] | undefined;
   now?: number;
+  live?: boolean;
   onClose?: () => void;
 }) {
+  const requests = useScreenRequests(map.app, screen.name, live).data ?? [];
+  const openRequests = useTraffic((s) => s.openScreenRequests);
   const tapped = screen.elements.filter((e) => e.taps > 0).sort((a, b) => b.taps - a.taps || a.id.localeCompare(b.id));
   const untapped = screen.elements.filter((e) => e.taps === 0);
   const path = steps ?? [];
@@ -109,6 +114,16 @@ export function ScreenDetails({
             <Stat label="Last seen" value={relativeTime(screen.lastSeen, now)} />
           </div>
         </div>
+        {live && (
+          <Button
+            variant="subtle"
+            icon={ListTree}
+            disabled={requests.length === 0}
+            onClick={() => openRequests(screen.name, requests)}
+          >
+            {requests.length === 0 ? "No requests made here" : `Open ${plural(requests.length, "request")} made here`}
+          </Button>
+        )}
         <section aria-label="Tapped here">
           <Heading>Tapped here</Heading>
           {tapped.length === 0 ? (

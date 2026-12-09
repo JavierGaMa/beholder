@@ -65,6 +65,7 @@ export const SCREENMAP_MOCK_COMMANDS = [
   "screenmap_screen",
   "screenmap_reset",
   "screenmap_save",
+  "screenmap_requests",
 ];
 
 export const ROUTE_MOCK_COMMANDS = [
@@ -290,6 +291,8 @@ export function createScreenMapMock(now: () => number = Date.now) {
         case "screenmap_reset":
           removed.add(String(args.app ?? ""));
           return null;
+        case "screenmap_requests":
+          return args.app === MOCK_LIVE_APP && !removed.has(MOCK_LIVE_APP) ? [1, 2, 3] : [];
         case "screenmap_save":
           return `/mock/${String(args.app ?? "app")}.screenmap.json`;
         default:

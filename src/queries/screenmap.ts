@@ -43,3 +43,18 @@ export function useScreenshot(app: string, name: string, version: number) {
     retry: 0,
   });
 }
+
+export function screenRequestsQueryKey(app: string, screen: string) {
+  return ["screenmap-requests", app, screen] as const;
+}
+
+export function useScreenRequests(app: string, screen: string, enabled: boolean) {
+  return useQuery({
+    queryKey: screenRequestsQueryKey(app, screen),
+    queryFn: () => invoke<number[]>("screenmap_requests", { app, screen }),
+    enabled,
+    refetchInterval: SCREENMAP_INTERVAL_MS,
+    placeholderData: keepPreviousData,
+    retry: 0,
+  });
+}

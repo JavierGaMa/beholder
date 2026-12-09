@@ -309,6 +309,18 @@ pub async fn screenmap_reset(
 }
 
 #[tauri::command]
+pub async fn screenmap_requests(
+    agent: State<'_, crate::state::AgentState>,
+    app: String,
+    screen: String,
+) -> Result<Vec<u64>, String> {
+    let store = agent.store.clone();
+    tauri::async_runtime::spawn_blocking(move || store.screenmap_requests(&app, &screen))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub async fn screenmap_screen(app: tauri::AppHandle, map_app: String, name: String) -> Result<Option<String>, String> {
     use base64::Engine;
     let dir = crate::screenshots::screens_dir(&app.path().app_local_data_dir().map_err(|e| e.to_string())?);
