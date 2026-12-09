@@ -240,7 +240,13 @@ impl AgentStore {
         }
         let declared = options.project.as_deref().filter(|p| !p.is_empty()).map(|p| self.declared(p));
         let exchanges = self.exchanges.lock().unwrap();
-        let observed = bh_screenmap::build(exchanges.iter(), &options, now_ms());
+        let events: Vec<bh_screenmap::Event> = exchanges
+            .iter()
+            .flat_map(|e| bh_screenmap::signals(&e.request, &options.rule))
+            .map(|(time, name)| bh_screenmap::Event::Screen { time, name })
+            .collect();
+        let info = bh_screenmap::SessionInfo { id: 0, ended_at: now_ms(), device: String::new() };
+        let observed = bh_screenmap::observe(&events, &options.app, &info);
         match declared {
             Some(Ok(declared)) => ScreenMapStatus {
                 map: bh_screenmap::merge(declared, observed),

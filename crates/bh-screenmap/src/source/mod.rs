@@ -239,7 +239,7 @@ pub fn read_project(root: &Path) -> Result<ScreenMap, String> {
                 continue;
             };
             for from in sources.iter().filter(|from| **from != to) {
-                map.transitions.entry((from.clone(), to.clone())).or_default().1 = true;
+                map.transitions.entry((from.clone(), to.clone())).or_default().declared = true;
             }
         }
     }

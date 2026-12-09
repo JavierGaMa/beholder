@@ -671,7 +671,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn screenmap_route_maps_the_captured_traffic() {
+    async fn screenmap_route_maps_the_captured_signals() {
         let store = std::sync::Arc::new(AgentStore::new(AgentLimits::default()));
         store.set_focus_app(Some("com.focus.app".into()));
         let body = r#"{"events":[{"event_type":"screen_viewed","event_properties":{"title":"HOME"},"time":1}]}"#;
@@ -698,11 +698,11 @@ mod tests {
         let server = serve_with(store.clone(), "127.0.0.1:0", "tok", None).await.unwrap();
         let (status, map) = get(server.port, "tok", "/screenmap").await;
         assert_eq!(status, 200);
-        assert_eq!(map["version"], 1);
+        assert_eq!(map["version"], 2);
         assert_eq!(map["app"], "com.focus.app");
         assert!(map["generatedAt"].as_u64().unwrap() > 0);
         assert_eq!(map["screens"][0]["name"], "HOME");
-        assert_eq!(map["screens"][0]["calls"].as_array().unwrap().len(), 2);
+        assert!(map["screens"][0].get("calls").is_none());
 
         store.set_screenmap_options(|| bh_screenmap::Options {
             app: "com.configured".into(),
@@ -711,8 +711,7 @@ mod tests {
         });
         let (_, map) = get(server.port, "tok", "/screenmap").await;
         assert_eq!(map["app"], "com.configured");
-        assert_eq!(map["screens"][0]["calls"][0]["path"], "/v1/items/{id}");
-        assert_eq!(map["screens"][0]["calls"].as_array().unwrap().len(), 1);
+        assert_eq!(map["screens"][0]["name"], "HOME");
         server.shutdown().await;
     }
 }
