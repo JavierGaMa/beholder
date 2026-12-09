@@ -1,4 +1,4 @@
-import type { Filters } from "../features/requests/filters";
+import { clearFilters, type Filters } from "../features/requests/filters";
 import {
   DEFAULT_DB_LAYOUT,
   parseDbLayout,
@@ -20,25 +20,13 @@ import {
 import { parseSnapshots, serializeSnapshots } from "../features/metrics/snapshots";
 import type { MetricSnapshot } from "../features/metrics/snapshots";
 
-export const DEFAULT_FILTERS: Filters = {
-  text: "",
-  status: "all",
-  method: "",
-  failuresOnly: false,
-  slowOnly: false,
-  inBodies: false,
-  includeDomains: [],
-  excludeDomains: [],
-  localOnly: false,
-};
-
 export function loadFilters(): Filters {
   try {
     const raw = localStorage.getItem("beholder.filters");
-    if (!raw) return { ...DEFAULT_FILTERS };
-    return { ...DEFAULT_FILTERS, ...JSON.parse(raw) };
+    if (!raw) return clearFilters();
+    return { ...clearFilters(), ...JSON.parse(raw) };
   } catch {
-    return { ...DEFAULT_FILTERS };
+    return clearFilters();
   }
 }
 

@@ -11,7 +11,7 @@ import { clampPaneWidth, RAIL_WIDTH } from "../../lib/pane";
 import { usePaneResize } from "../../lib/usePaneResize";
 import { EmptyState } from "../../components/ui/primitives";
 import { Button } from "../../components/ui/Button";
-import { matchFilters, quickCounts, type Filters } from "./filters";
+import { clearFilters, matchFilters, quickCounts, type Filters } from "./filters";
 import { RequestRow, RequestListHeader } from "./RequestRow";
 import { RequestsToolbar } from "./RequestsToolbar";
 import { TimeStrip } from "./TimeStrip";
@@ -27,11 +27,10 @@ import {
   FolderGit2,
   Link2,
   Package,
-  PanelRight,
   Pin,
   Terminal,
 } from "lucide-react";
-import { DetailEmpty, DetailPane } from "./DetailPane";
+import { DetailPane } from "./DetailPane";
 import { togglePinned } from "./pins";
 import { followTarget, newIdsSince, PROGRAMMATIC_SCROLL_RESET_MS, shouldUnfollow } from "./follow";
 import {
@@ -328,8 +327,7 @@ export function RequestsView({
     setTimeout(() => setExportNote(null), 3500);
   }
 
-  const listCollapsed = detailLayout.listCollapsed;
-  const detailCollapsed = detailLayout.collapsed;
+  const listCollapsed = detailLayout.listCollapsed && selectedEx != null;
 
   return (
     <div ref={splitRef} className="flex h-full min-h-0">
@@ -350,13 +348,14 @@ export function RequestsView({
           <span className="font-mono text-[10px] tabular-nums text-muted">{rows.length}</span>
         </aside>
       ) : (
-        <section className="panel flex min-w-0 flex-1 flex-col">
+        <section className="panel @container/list flex min-w-0 flex-1 flex-col">
           <TimeStrip
             rows={stripRows}
             range={range}
             selectedId={selected}
             onSelect={selectAndReveal}
             trailing={
+              selectedEx && (
               <Button
                 variant="ghost"
                 size="icon"
@@ -366,6 +365,7 @@ export function RequestsView({
               >
                 <ChevronLeft size={14} />
               </Button>
+              )
             }
           />
           <div className="flex min-w-0 shrink-0 items-center overflow-visible px-3 py-2.5">
@@ -379,11 +379,6 @@ export function RequestsView({
               actions={
                 <>
                   {exportNote && <span className="text-[11px] text-accent">{exportNote}</span>}
-                  {filters.includeDomains.length > 0 && (
-                    <span className="hidden text-[11px] text-muted lg:inline">
-                      {filters.includeDomains.length} domains included
-                    </span>
-                  )}
                   <Button
                     variant="ghost"
                     size="sm"
@@ -405,7 +400,14 @@ export function RequestsView({
           </div>
           <div className="relative min-h-0 flex-1">
             <div ref={parentRef} onScroll={onScroll} className="h-full overflow-auto px-1.5 pb-1.5">
-              {rows.length === 0 ? (
+              {rows.length === 0 && all.length > 0 ? (
+                <div className="flex flex-col items-center gap-2">
+                  <EmptyState title="No requests match your filters" hint={`${all.length} captured requests are hidden`} />
+                  <Button variant="subtle" onClick={() => onFiltersChange(clearFilters())}>
+                    Clear filters
+                  </Button>
+                </div>
+              ) : rows.length === 0 ? (
                 <EmptyState
                   title="No requests captured"
                   hint="Start capture in Setup, then use your app on the emulator"
@@ -457,28 +459,18 @@ export function RequestsView({
           </div>
         </section>
       )}
-      {listCollapsed || detailCollapsed ? (
-        <div className="w-2 shrink-0" />
-      ) : (
-        <div
-          {...detailResize}
-          onDoubleClick={() => setDetailLayout((l) => ({ ...l, width: DEFAULT_DETAIL_WIDTH }))}
-          title="Drag to resize, double-click to reset"
-          className="w-2 shrink-0 cursor-col-resize touch-none select-none"
-        />
-      )}
-      {detailCollapsed ? (
-        <button
-          type="button"
-          title="Show detail"
-          onClick={() => setDetailLayout((l) => ({ ...l, collapsed: false }))}
-          className="panel press focus-ring flex shrink-0 flex-col items-center justify-center gap-2 text-muted hover:text-accent"
-          style={{ width: RAIL_WIDTH }}
-        >
-          <PanelRight size={14} className="rotate-180" />
-          <span className="text-[10px] [writing-mode:vertical-rl]">detail</span>
-        </button>
-      ) : (
+      {selectedEx &&
+        (listCollapsed ? (
+          <div className="w-2 shrink-0" />
+        ) : (
+          <div
+            {...detailResize}
+            onDoubleClick={() => setDetailLayout((l) => ({ ...l, width: DEFAULT_DETAIL_WIDTH }))}
+            title="Drag to resize, double-click to reset"
+            className="w-2 shrink-0 cursor-col-resize touch-none select-none"
+          />
+        ))}
+      {selectedEx && (
         <section
           className={
             listCollapsed
@@ -487,24 +479,7 @@ export function RequestsView({
           }
           style={listCollapsed ? undefined : { width: clampDetailWidth(detailLayout.width) }}
         >
-          <div className="flex shrink-0 items-center justify-end px-2.5 pt-2.5">
-            <Button
-              variant="ghost"
-              size="icon"
-              onClick={() => setDetailLayout((l) => ({ ...l, collapsed: true }))}
-              title="Collapse the detail panel"
-              aria-label="Collapse the detail panel"
-            >
-              <ChevronRight size={14} />
-            </Button>
-          </div>
-          <div className="min-h-0 flex-1">
-            {selectedEx ? (
-              <DetailPane key={selectedEx.id} ex={selectedEx} onClose={() => setSelected(null)} />
-            ) : (
-              <DetailEmpty />
-            )}
-          </div>
+          <DetailPane key={selectedEx.id} ex={selectedEx} onClose={() => setSelected(null)} />
         </section>
       )}
       {exportMenu && (

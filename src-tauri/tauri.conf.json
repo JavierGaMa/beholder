@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Beholder",
-  "version": "0.14.0",
+  "version": "0.15.0",
   "identifier": "dev.beholder.app",
   "build": {
     "beforeDevCommand": "node scripts/build-sidecar.mjs --dev && npm run dev",
@@ -14,10 +14,11 @@
     "windows": [
       {
         "title": "Beholder",
-        "width": 800,
-        "height": 600,
-        "minWidth": 640,
-        "minHeight": 480,
+        "width": 1360,
+        "height": 860,
+        "minWidth": 900,
+        "minHeight": 600,
+        "center": true,
         "titleBarStyle": "Overlay",
         "transparent": true
       }

@@ -303,7 +303,7 @@ body {
 }
 
 .anim-slide-in-right {
-  animation: slide-in-right var(--dur-slow) var(--ease-out) both;
+  animation: slide-in-right var(--dur-slow) var(--ease-out) backwards;
 }
 
 .anim-fade-flash {

@@ -1,30 +1,23 @@
 import { useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
-import clsx from "clsx";
-import { Pin, PinOff, SlidersHorizontal, Trash2 } from "lucide-react";
+import { Pin, PinOff, SlidersHorizontal, Trash2, X } from "lucide-react";
 import { Button } from "../../components/ui/Button";
-import { Checkbox } from "../../components/ui/Checkbox";
 import { Chip } from "../../components/ui/Chip";
 import { Input } from "../../components/ui/Input";
 import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { Tooltip } from "../../components/ui/Tooltip";
 import { useDropdownPosition } from "../../components/ui/popover";
-import { Badge, IconButton } from "../../components/ui/primitives";
+import { IconButton } from "../../components/ui/primitives";
 import { useTraffic } from "../../store/traffic";
-import { activeFilterCount, quickModeOf, withQuickMode, type Filters, type QuickMode } from "./filters";
-
-const STATUS_OPTIONS: { value: Filters["status"]; label: string }[] = [
-  { value: "all", label: "all" },
-  { value: "2xx", label: "2xx" },
-  { value: "3xx", label: "3xx" },
-  { value: "4xx", label: "4xx" },
-  { value: "5xx", label: "5xx" },
-];
-
-export interface DomainChip {
-  host: string;
-  count: number;
-}
+import {
+  activeTokens,
+  clearFilters,
+  quickModeOf,
+  withQuickMode,
+  type Filters,
+  type QuickMode,
+} from "./filters";
+import { FilterPanel } from "./FilterPanel";
 
 export function RequestsToolbar({
   filters,
@@ -47,20 +40,12 @@ export function RequestsToolbar({
   const exchanges = useTraffic((s) => s.exchanges);
   const clear = useTraffic((s) => s.clear);
   const [open, setOpen] = useState(false);
-  const { anchorRef, menuRef, style } = useDropdownPosition(open, { width: 320, estHeight: 330 });
+  const { anchorRef, menuRef, style } = useDropdownPosition(open, { width: 340, estHeight: 480 });
 
-  const domains = useMemo<DomainChip[]>(() => {
-    const counts = new Map<string, number>();
-    for (const id of order) {
-      const ex = exchanges.get(id);
-      if (!ex) continue;
-      counts.set(ex.request.host, (counts.get(ex.request.host) ?? 0) + 1);
-    }
-    return Array.from(counts.entries())
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 8)
-      .map(([host, count]) => ({ host, count }));
-  }, [order, exchanges]);
+  const traffic = useMemo(
+    () => order.map((id) => exchanges.get(id)).filter((ex): ex is NonNullable<typeof ex> => Boolean(ex)),
+    [order, exchanges],
+  );
 
   useEffect(() => {
     if (!open) return;
@@ -81,25 +66,7 @@ export function RequestsToolbar({
     };
   }, [open, menuRef, anchorRef]);
 
-  function toggleDomain(host: string, mode: "include" | "exclude") {
-    const list = mode === "include" ? filters.includeDomains : filters.excludeDomains;
-    const other = mode === "include" ? filters.excludeDomains : filters.includeDomains;
-    const next = list.includes(host) ? list.filter((h) => h !== host) : [...list, host];
-    const patch =
-      mode === "include"
-        ? { includeDomains: next, excludeDomains: other.filter((h) => h !== host) }
-        : { excludeDomains: next, includeDomains: other.filter((h) => h !== host) };
-    onChange({ ...filters, ...patch });
-  }
-
-  const chipFor = (host: string) =>
-    filters.includeDomains.includes(host)
-      ? "include"
-      : filters.excludeDomains.includes(host)
-        ? "exclude"
-        : "neutral";
-
-  const activeCount = activeFilterCount(filters);
+  const tokens = activeTokens(filters);
   const quickOptions: { value: QuickMode | "custom"; label: string }[] = counts
     ? [
         { value: "all", label: `All ${counts.all}` },
@@ -137,13 +104,12 @@ export function RequestsToolbar({
           variant="ghost"
           className="shrink-0 whitespace-nowrap"
           onClick={() => setOpen((o) => !o)}
-          aria-haspopup="menu"
+          aria-haspopup="dialog"
           aria-expanded={open}
           aria-label="Filters"
         >
-          <SlidersHorizontal size={14} className="shrink-0 md:hidden" />
+          <SlidersHorizontal size={14} className="shrink-0" />
           <span className="hidden md:inline">Filters</span>
-          {activeCount > 0 && <Badge tone="accent">{activeCount}</Badge>}
         </Button>
       </Tooltip>
       <span className="hidden shrink-0 md:inline-flex">
@@ -159,84 +125,31 @@ export function RequestsToolbar({
         <Trash2 size={14} />
       </IconButton>
       {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
-      {open && (
-        <div
-          ref={menuRef}
-          style={style}
-          role="group"
-          aria-label="Request filters"
-          className="anim-pop-in fixed z-50 flex flex-col gap-3 overflow-y-auto rounded-[var(--radius-md)] border border-line bg-surface-2 p-3 text-left shadow-[var(--shadow-3)] outline-none"
-        >
-          <div className="flex flex-col gap-1.5">
-            <p className="text-[11px] text-muted">Status</p>
-            <SegmentedControl
-              options={STATUS_OPTIONS}
-              value={filters.status}
-              onChange={(status) => onChange({ ...filters, status })}
-              ariaLabel="Status filter"
-            />
-          </div>
-          <div className="flex flex-col gap-1.5">
-            <p className="text-[11px] text-muted">Method</p>
-            <Input
-              mono
-              className="uppercase"
-              placeholder="Method"
-              value={filters.method}
-              onChange={(e) => onChange({ ...filters, method: e.target.value })}
-              aria-label="HTTP method filter"
-            />
-          </div>
-          <div className="flex flex-col gap-1.5">
-            <p className="text-[11px] text-muted">Options</p>
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
-              <Checkbox
-                label="failures"
-                checked={filters.failuresOnly}
-                onChange={(e) => onChange({ ...filters, failuresOnly: e.target.checked })}
-              />
-              <Checkbox
-                label="slow"
-                checked={filters.slowOnly}
-                onChange={(e) => onChange({ ...filters, slowOnly: e.target.checked })}
-              />
-              <Checkbox
-                label="Local only"
-                checked={filters.localOnly}
-                onChange={(e) => onChange({ ...filters, localOnly: e.target.checked })}
-              />
-              <Checkbox
-                label="content"
-                checked={filters.inBodies}
-                onChange={(e) => onChange({ ...filters, inBodies: e.target.checked })}
-              />
-            </div>
-          </div>
-          {domains.length > 0 && (
-            <div className="flex flex-col gap-1.5">
-              <p className="text-[11px] text-muted">Domains</p>
-              <div className="flex flex-wrap gap-1">
-                {domains.map((d) => {
-                  const state = chipFor(d.host);
-                  return (
-                    <Chip
-                      key={d.host}
-                      count={d.count}
-                      selected={state === "include"}
-                      className={clsx(
-                        state === "exclude" && "border-danger bg-danger/10 text-danger line-through",
-                      )}
-                      onClick={(e) => toggleDomain(d.host, e.altKey ? "exclude" : "include")}
-                      title={`Click: only this domain · Alt+click: hide this domain (${d.count} requests)`}
-                    >
-                      {d.host}
-                    </Chip>
-                  );
-                })}
-              </div>
-            </div>
-          )}
+      {tokens.length > 0 && (
+        <div className="flex min-w-0 basis-full flex-wrap items-center gap-1.5">
+          {tokens.map((token) => (
+            <Chip
+              key={token.key}
+              selected
+              onClick={() => onChange(token.without)}
+              aria-label={`Remove filter ${token.label}`}
+              title="Remove filter"
+            >
+              {token.label}
+              <X size={11} />
+            </Chip>
+          ))}
+          <button
+            type="button"
+            onClick={() => onChange(clearFilters())}
+            className="focus-ring rounded-[6px] px-1.5 text-[11px] text-muted hover:text-txt"
+          >
+            Clear all
+          </button>
         </div>
+      )}
+      {open && (
+        <FilterPanel ref={menuRef} style={style} filters={filters} traffic={traffic} onChange={onChange} />
       )}
     </div>
   );

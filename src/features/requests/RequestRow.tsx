@@ -4,7 +4,7 @@ import type { HttpExchange } from "../../store/types";
 import { formatBytes, formatMs } from "../../lib/format";
 import { severity, waterfallBar, type Severity, type TimeWindow } from "./stripGeometry";
 
-export const ROW_GRID = "grid grid-cols-[50px_58px_minmax(0,1fr)_72px_minmax(150px,230px)] items-center gap-2.5 px-2.5";
+export const ROW_GRID = "grid grid-cols-[50px_58px_minmax(0,1fr)_72px_minmax(150px,230px)] @max-[560px]/list:grid-cols-[50px_48px_minmax(0,1fr)_56px] items-center gap-2.5 px-2.5";
 
 const BAR_CLASS: Record<Severity, string> = {
   normal: "bg-muted opacity-70",
@@ -88,9 +88,9 @@ export function RequestRow({
         {!hideDomain && <span className="text-muted">{ex.request.host}</span>}
         <span>{ex.request.path}</span>
       </span>
-      <span className="text-right text-muted">{size == null ? "" : formatBytes(size)}</span>
+      <span className="text-right text-muted @max-[560px]/list:hidden">{size == null ? "" : formatBytes(size)}</span>
       <span className="flex h-full min-w-0 items-center gap-2">
-        <span className="relative h-full min-w-0 flex-1">
+        <span className="relative h-full min-w-0 flex-1 @max-[560px]/list:hidden">
           <span className="absolute inset-x-0 top-1/2 border-t border-line/70" />
           {bar && (
             <span
@@ -113,8 +113,8 @@ export function RequestListHeader({ hideDomain }: { hideDomain?: boolean }) {
       <span>Status</span>
       <span>Method</span>
       <span>{hideDomain ? "Endpoint" : "Request"}</span>
-      <span className="text-right">Size</span>
-      <span>Timeline</span>
+      <span className="text-right @max-[560px]/list:hidden">Size</span>
+      <span className="@max-[560px]/list:text-right">Time</span>
     </div>
   );
 }
