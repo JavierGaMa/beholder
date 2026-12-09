@@ -99,7 +99,7 @@ pub async fn list_local_apks(app: tauri::AppHandle) -> Result<Vec<LocalApk>, Str
     for entry in entries {
         let entry = entry.map_err(|e| e.to_string())?;
         let meta = entry.metadata().map_err(|e| e.to_string())?;
-        if !meta.is_file() {
+        if !meta.is_file() || bh_apks::is_partial_download(&entry.file_name().to_string_lossy()) {
             continue;
         }
         files.push(LocalApk {

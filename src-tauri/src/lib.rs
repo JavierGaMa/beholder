@@ -10,6 +10,33 @@ mod window_blur;
 use std::sync::Arc;
 use tauri::Manager;
 
+struct LazyRunner(std::sync::OnceLock<Result<bh_device::RealRunner, String>>);
+
+impl bh_device::CommandRunner for LazyRunner {
+    fn run(&self, args: &[&str]) -> Result<bh_device::Output, bh_device::DeviceError> {
+        let runner = self
+            .0
+            .get_or_init(|| bh_device::RealRunner::discover().map_err(|e| e.to_string()));
+        match runner {
+            Ok(runner) => runner.run(args),
+            Err(e) => Err(bh_device::DeviceError::Other(e.clone())),
+        }
+    }
+}
+
+pub fn run_guardian(args: impl IntoIterator<Item = String>) -> i32 {
+    let args = match bh_capture::guardian::parse_args(args) {
+        Ok(args) => args,
+        Err(e) => {
+            eprintln!("{e}\n{}", bh_capture::guardian::USAGE);
+            return 2;
+        }
+    };
+    let runner = LazyRunner(std::sync::OnceLock::new());
+    bh_capture::guardian::run(std::io::stdin().lock(), &runner, &args);
+    0
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -156,6 +183,8 @@ pub fn run() {
             commands::capture::capture_stop,
             commands::capture::capture_health,
             commands::capture::capture_restart,
+            commands::host_rules::host_rules,
+            commands::host_rules::set_host_rules,
             commands::doctor::full_cleanup,
             commands::routes::list_routes,
             commands::routes::reload_routes,
@@ -216,6 +245,7 @@ pub fn run() {
         if let tauri::RunEvent::Exit = event {
             tauri::async_runtime::block_on(async {
                 let state = app_handle.state::<state::AppState>();
+                state.stop_guardian().await;
                 if let Some(metro_task) = state.metro_task.lock().await.take() {
                     metro_task.stop().await;
                 }
@@ -235,7 +265,12 @@ pub fn run() {
                                 eprintln!("{e}");
                             }
                         }
-                        bh_capture::proxy_restore::release_device(&runner, dir.as_deref(), &serial, port);
+                        let metro_port = dir
+                            .as_deref()
+                            .and_then(|d| bh_config::load(d).ok())
+                            .map(|cfg| cfg.metro.port);
+                        let ports: Vec<u16> = port.into_iter().chain(metro_port).collect();
+                        bh_capture::proxy_restore::release_device_ports(&runner, dir.as_deref(), &serial, &ports);
                     }
                 }
                 if let Some(console) = app_handle.try_state::<state::ConsoleState>() {
@@ -279,6 +314,9 @@ fn spawn_config_watcher(app: tauri::AppHandle, dir: std::path::PathBuf) {
         std::thread::sleep(std::time::Duration::from_millis(200));
         while rx.try_recv().is_ok() {}
         if let Ok(config) = bh_config::load(&dir) {
+            if let Some(state) = app.try_state::<state::AppState>() {
+                state.apply_host_rules(&config.proxy);
+            }
             let _ = app.emit("config-changed", &config);
         }
     }

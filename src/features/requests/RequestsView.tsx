@@ -33,7 +33,7 @@ import {
 } from "lucide-react";
 import { DetailEmpty, DetailPane } from "./DetailPane";
 import { togglePinned } from "./pins";
-import { followTarget, PROGRAMMATIC_SCROLL_RESET_MS, shouldUnfollow } from "./follow";
+import { followTarget, newIdsSince, PROGRAMMATIC_SCROLL_RESET_MS, shouldUnfollow } from "./follow";
 import {
   DEFAULT_DETAIL_WIDTH,
   DETAIL_WIDTH_BOUNDS,
@@ -65,7 +65,7 @@ export function RequestsView({
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; id: number } | null>(null);
   const [exportMenu, setExportMenu] = useState<{ x: number; y: number } | null>(null);
   const [exportNote, setExportNote] = useState<string | null>(null);
-  const prevOrderLen = useRef(order.length);
+  const prevLastId = useRef<number | null>(order.length > 0 ? order[order.length - 1] : null);
   const flashTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const programmaticScrollRef = useRef(false);
   const programmaticScrollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -130,14 +130,13 @@ export function RequestsView({
     setNewCount(0);
   }, [order.length]);
 
-  const delta = order.length - prevOrderLen.current;
-  const newIds = delta > 0 ? order.slice(prevOrderLen.current) : [];
-  prevOrderLen.current = order.length;
+  const newIds = newIdsSince(order, prevLastId.current);
+  prevLastId.current = order.length > 0 ? order[order.length - 1] : null;
 
   useEffect(() => {
     if (!follow) return;
     scrollToFilteredBottom();
-  }, [order.length, rows.length]);
+  }, [order, rows.length]);
 
   useEffect(() => {
     setNewCount(0);
@@ -156,7 +155,7 @@ export function RequestsView({
     });
     if (flashTimer.current) clearTimeout(flashTimer.current);
     flashTimer.current = setTimeout(() => setFlashIds(new Set()), 800);
-  }, [order.length]);
+  }, [order]);
 
   function markProgrammaticScroll() {
     programmaticScrollRef.current = true;

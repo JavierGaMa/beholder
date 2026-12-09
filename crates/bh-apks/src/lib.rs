@@ -316,6 +316,10 @@ pub fn existing_download_for(
     }
 }
 
+pub fn is_partial_download(name: &str) -> bool {
+    name.ends_with(".part")
+}
+
 pub async fn download_apk(
     dir: &Path,
     url: &str,
@@ -323,9 +327,6 @@ pub async fn download_apk(
     expected_size_bytes: Option<u64>,
     mut on_progress: impl FnMut(DownloadProgress),
 ) -> Result<String, String> {
-    use futures_util::StreamExt;
-    use tokio::io::AsyncWriteExt;
-
     let safe = sanitize_file_name(name)?;
     let dest = dir.join(&safe);
     if let Some(existing) = existing_download_for(dir, &safe, expected_size_bytes)? {
@@ -339,7 +340,35 @@ pub async fn download_apk(
         .error_for_status()
         .map_err(|e| e.to_string())?;
     let total = response.content_length().unwrap_or(0);
-    let mut file = tokio::fs::File::create(&dest)
+    let part = dir.join(format!("{safe}.part"));
+    let result = write_download(response, &part, &safe, total, expected_size_bytes, &mut on_progress).await;
+    match result {
+        Ok(()) => {
+            if let Err(e) = tokio::fs::rename(&part, &dest).await {
+                let _ = tokio::fs::remove_file(&part).await;
+                return Err(e.to_string());
+            }
+            Ok(dest.to_string_lossy().to_string())
+        }
+        Err(e) => {
+            let _ = tokio::fs::remove_file(&part).await;
+            Err(e)
+        }
+    }
+}
+
+async fn write_download(
+    response: reqwest::Response,
+    part: &Path,
+    safe: &str,
+    total: u64,
+    expected_size_bytes: Option<u64>,
+    on_progress: &mut impl FnMut(DownloadProgress),
+) -> Result<(), String> {
+    use futures_util::StreamExt;
+    use tokio::io::AsyncWriteExt;
+
+    let mut file = tokio::fs::File::create(part)
         .await
         .map_err(|e| e.to_string())?;
     let mut stream = response.bytes_stream();
@@ -351,7 +380,7 @@ pub async fn download_apk(
         received += chunk.len() as u64;
         if last_emit.elapsed() >= std::time::Duration::from_millis(200) {
             on_progress(DownloadProgress {
-                name: safe.clone(),
+                name: safe.to_string(),
                 received,
                 total,
             });
@@ -359,12 +388,21 @@ pub async fn download_apk(
         }
     }
     file.flush().await.map_err(|e| e.to_string())?;
+    drop(file);
+    if total > 0 && received != total {
+        return Err(format!("incomplete download: received {received} of {total} bytes"));
+    }
+    if let Some(expected) = expected_size_bytes.filter(|s| *s > 0) {
+        if received != expected {
+            return Err(format!("unexpected download size: received {received}, expected {expected} bytes"));
+        }
+    }
     on_progress(DownloadProgress {
-        name: safe.clone(),
+        name: safe.to_string(),
         received,
         total,
     });
-    Ok(dest.to_string_lossy().to_string())
+    Ok(())
 }
 
 #[cfg(test)]
@@ -739,5 +777,69 @@ mod tests {
         let json = serde_json::to_string(&failed).unwrap();
         assert_eq!(json, r#"{"ok":false,"error":"boom"}"#);
     }
-}
 
+    async fn serve_once(declared: usize, body: Vec<u8>) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = sock.read(&mut buf).await;
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {declared}\r\nConnection: close\r\n\r\n"
+            );
+            sock.write_all(head.as_bytes()).await.unwrap();
+            sock.write_all(&body).await.unwrap();
+            sock.flush().await.unwrap();
+        });
+        format!("http://{addr}/a.apk")
+    }
+
+    fn scratch_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("bh-apks-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[tokio::test]
+    async fn truncated_download_keeps_existing_file_and_leaves_no_part() {
+        let dir = scratch_dir("trunc");
+        std::fs::write(dir.join("a.apk"), vec![7u8; 1000]).unwrap();
+        let url = serve_once(1000, vec![1u8; 7]).await;
+        let result = download_apk(&dir, &url, "a.apk", None, |_| {}).await;
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(dir.join("a.apk")).unwrap(), vec![7u8; 1000]);
+        assert!(!dir.join("a.apk.part").exists());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn complete_download_replaces_file_through_part() {
+        let dir = scratch_dir("ok");
+        std::fs::write(dir.join("a.apk"), b"old").unwrap();
+        let url = serve_once(5, b"fresh".to_vec()).await;
+        let path = download_apk(&dir, &url, "a.apk", None, |_| {}).await.unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"fresh");
+        assert!(!dir.join("a.apk.part").exists());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn download_rejects_length_differing_from_expected_size() {
+        let dir = scratch_dir("expected");
+        let url = serve_once(5, b"fresh".to_vec()).await;
+        let result = download_apk(&dir, &url, "a.apk", Some(9), |_| {}).await;
+        assert!(result.is_err());
+        assert!(!dir.join("a.apk").exists());
+        assert!(!dir.join("a.apk.part").exists());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn part_files_are_recognized_as_partial_downloads() {
+        assert!(is_partial_download("a.apk.part"));
+        assert!(!is_partial_download("a.apk"));
+    }
+}

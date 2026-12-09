@@ -144,7 +144,7 @@ function RoutesEmpty() {
   const open = useConnect((s) => s.open);
   const chooseFile = useConnect((s) => s.chooseFile);
   return (
-    <div className="panel flex h-full flex-col items-center justify-center gap-3 p-8 text-center">
+    <div className="panel flex min-h-[280px] flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
       <span className="flex h-12 w-12 items-center justify-center rounded-full bg-surface-2 text-muted">
         <Route size={22} aria-hidden="true" />
       </span>

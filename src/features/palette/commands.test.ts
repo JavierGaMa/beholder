@@ -82,6 +82,14 @@ describe("palette command registry", () => {
     expect(useTraffic.getState().activeView).toBe("websockets");
   });
 
+  it("registers a Go to Hosts command without taking a digit shortcut", () => {
+    const cmd = buildPaletteCommands(handlers()).find((c) => c.id === "go-to-hosts");
+    expect(cmd?.label).toBe("Go to Hosts");
+    expect(cmd?.shortcut).toBeUndefined();
+    cmd?.run();
+    expect(useTraffic.getState().activeView).toBe("hosts");
+  });
+
   it("registers a Go to Routes command on the fourth shortcut", () => {
     const cmd = buildPaletteCommands(handlers()).find((c) => c.id === "go-to-routes");
     expect(cmd?.label).toBe("Go to Routes");
@@ -159,7 +167,7 @@ describe("searchCommands", () => {
     const cmds = buildPaletteCommands(handlers());
     const ordered = searchCommands(cmds, "", ["clear-requests", "go-to-metrics"]);
     expect(ordered[0]?.id).toBe("go-to-metrics");
-    expect(ordered[9]?.id).toBe("clear-requests");
-    expect(ordered[10]?.id).toBe("open-settings");
+    expect(ordered[10]?.id).toBe("clear-requests");
+    expect(ordered[11]?.id).toBe("open-settings");
   });
 });

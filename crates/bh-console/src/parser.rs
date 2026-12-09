@@ -88,6 +88,11 @@ fn parse_header(line: &str, now_ms: u64) -> Option<LogLine> {
     let (tag_tok, rest) = parse_field(rest)?;
     let tag = tag_tok.strip_suffix(':').unwrap_or(tag_tok);
     let message = rest.trim_start();
+    let message = if tag_tok.ends_with(':') {
+        message
+    } else {
+        message.strip_prefix(':').map_or(message, str::trim_start)
+    };
     let is_crash = (level == LogLevel::Error && message.starts_with("FATAL EXCEPTION"))
         || message.starts_with("ANR in ");
     let repeat_count = if tag.eq_ignore_ascii_case("chatty") {
@@ -173,7 +178,9 @@ fn parse_level(tok: &str) -> Option<LogLevel> {
 }
 
 fn parse_buffer_marker(line: &str) -> Option<LogBuffer> {
-    let rest = line.strip_prefix("--------- beginning of ")?;
+    let rest = line
+        .strip_prefix("--------- beginning of ")
+        .or_else(|| line.strip_prefix("--------- switch to "))?;
     rest.trim().parse().ok()
 }
 
@@ -263,6 +270,32 @@ mod tests {
             out.push(e);
         }
         out
+    }
+
+    #[test]
+    fn switch_marker_changes_buffer_and_is_not_appended() {
+        let out = drain(&[
+            "08-28 11:00:00.100  1  1 I Tag: first",
+            "--------- switch to system",
+            "08-28 11:00:00.200  1  1 I Tag: second",
+        ]);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].message, "first");
+        assert_eq!(out[0].buffer, LogBuffer::Main);
+        assert_eq!(out[1].buffer, LogBuffer::System);
+    }
+
+    #[test]
+    fn padded_short_tag_loses_its_colon() {
+        let out = drain(&[
+            "08-28 11:00:00.100  1  1 I ART     : Background concurrent copying GC",
+            "08-28 11:00:00.200  1  1 I chatty  : uid=1000 expire 3 lines",
+        ]);
+        assert_eq!(out[0].tag, "ART");
+        assert_eq!(out[0].message, "Background concurrent copying GC");
+        assert_eq!(out[1].tag, "chatty");
+        assert_eq!(out[1].message, "uid=1000 expire 3 lines");
+        assert_eq!(out[1].repeat_count, 3);
     }
 
     #[test]

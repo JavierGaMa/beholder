@@ -47,6 +47,21 @@ export function filterEntries(
   });
 }
 
+export interface TailMark {
+  length: number;
+  last: unknown;
+}
+
+export function tailMark(rows: Row[]): TailMark {
+  const row = rows[rows.length - 1];
+  return { length: rows.length, last: row == null ? null : row.kind === "line" ? row.line : row };
+}
+
+export function tailAdvanced(prev: TailMark, next: TailMark): boolean {
+  if (next.length === 0) return false;
+  return prev.length !== next.length || prev.last !== next.last;
+}
+
 export function buildRows(entries: ConsoleEntry[], opts: { collapse?: boolean } = {}): Row[] {
   const collapse = opts.collapse ?? true;
   const rows: Row[] = [];

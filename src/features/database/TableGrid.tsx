@@ -6,7 +6,7 @@ import type { TableOrder, TablePage } from "../../queries/databases";
 import { toast } from "../../components/ui/toast";
 import { Button } from "../../components/ui/Button";
 import { ContextMenu, type MenuItem } from "../../components/ui/ContextMenu";
-import { classifyCell, columnTitle } from "./dbdisplay";
+import { classifyCell, columnKey, columnTitle } from "./dbdisplay";
 import {
   cellMenuItems,
   cellText,
@@ -14,7 +14,7 @@ import {
   type CellMenuAction,
   type CellMenuItem,
 } from "./queryResults";
-import { cellValueFromInput } from "./writes";
+import { resolveCellEdit } from "./writes";
 
 const MENU_ICONS: Record<CellMenuAction, LucideIcon> = {
   edit: Pencil,
@@ -131,7 +131,8 @@ function EditableCell({
           settled.current = true;
           const text = draft;
           setDraft(null);
-          onCommit(cellValueFromInput(text, value));
+          const edit = resolveCellEdit(text, value);
+          if (edit.commit) onCommit(edit.value);
         } else if (e.key === "Escape") {
           e.preventDefault();
           settled.current = true;
@@ -200,7 +201,7 @@ export function TableGrid({
     if (target == null) return;
     const col = target.col;
     if (id === "edit") {
-      if (col != null) {
+      if (col != null && classifyCell(target.value).kind !== "blob") {
         setEditReq((cur) => ({ row: target.rowKey, col, seq: (cur?.seq ?? 0) + 1 }));
       }
     } else if (id === "set-null") {
@@ -212,7 +213,7 @@ export function TableGrid({
     } else if (id === "copy-row") {
       const cols = page.columns.map((c) => c.name);
       void runCopy(
-        formatMarkdownTable(cols, [page.columns.map((c) => target.row[c.name])]),
+        formatMarkdownTable(cols, [page.columns.map((c) => target.row[columnKey(c)])]),
         "Copied row as Markdown",
       );
     }
@@ -226,11 +227,11 @@ export function TableGrid({
             <th className="w-10 border-b border-line/60 px-3 py-2 text-right text-[11px] font-normal text-muted/60">
               #
             </th>
-            {page.columns.map((col) => {
+            {page.columns.map((col, ci) => {
               const active = order?.col === col.name;
               return (
                 <th
-                  key={col.name}
+                  key={ci}
                   title={columnTitle(col)}
                   className="whitespace-nowrap border-b border-line/60 px-3 py-2 text-[11px] font-normal text-muted"
                 >
@@ -268,7 +269,8 @@ export function TableGrid({
         </thead>
         <tbody>
           {page.rows.map((row, i) => {
-            const rowid = typeof row["rowid"] === "number" ? row["rowid"] : null;
+            const rowidKey = page.columns[0]?.name === "rowid" ? columnKey(page.columns[0]) : "rowid";
+            const rowid = typeof row[rowidKey] === "number" ? row[rowidKey] : null;
             const rowEditable = canEdit && rowid != null;
             return (
               <tr
@@ -289,15 +291,17 @@ export function TableGrid({
                 >
                   {offsetBase + i + 1}
                 </td>
-                {page.columns.map((col) => {
-                  const editable = rowEditable && col.name !== "rowid";
+                {page.columns.map((col, ci) => {
+                  const ck = columnKey(col);
+                  const editable =
+                    rowEditable && col.name !== "rowid" && classifyCell(row[ck]).kind !== "blob";
                   return (
                     <td
-                      key={col.name}
+                      key={ci}
                       onContextMenu={(e) =>
                         openCellMenu(e, {
                           col: col.name,
-                          value: row[col.name],
+                          value: row[ck],
                           row,
                           rowKey: offsetBase + i,
                           rowid,
@@ -310,7 +314,7 @@ export function TableGrid({
                     >
                       {editable ? (
                         <EditableCell
-                          value={row[col.name]}
+                          value={row[ck]}
                           onCommit={(v) => rowid != null && onCommitCell?.(col.name, v, rowid)}
                           editSignal={
                             editReq != null && editReq.row === offsetBase + i && editReq.col === col.name
@@ -319,7 +323,7 @@ export function TableGrid({
                           }
                         />
                       ) : (
-                        <Cell value={row[col.name]} />
+                        <Cell value={row[ck]} />
                       )}
                     </td>
                   );

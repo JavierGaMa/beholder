@@ -253,7 +253,7 @@ mod tests {
                 .find(|s| s.name == "order")
                 .unwrap()
                 .row_count,
-            1
+            Some(1)
         );
 
         let page = table_rows(&conn, "weird \"quoted\" name", 10, 0, None, None, None).unwrap();

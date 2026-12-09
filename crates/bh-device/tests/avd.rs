@@ -1,6 +1,6 @@
 use bh_device::{
     enrich_avds_from_config, find_aapt, parse_avdmanager_list, parse_badging_package,
-    parse_device_profiles, parse_sdkmanager_images,
+    parse_device_profiles, parse_sdkmanager_images_for,
 };
 
 const AVD_LIST: &str = "\
@@ -109,7 +109,7 @@ fn enrich_overrides_from_config_ini() {
 
 #[test]
 fn sdkmanager_filters_rootable_arm64_and_sorts_desc() {
-    let images = parse_sdkmanager_images(SDK_LIST);
+    let images = parse_sdkmanager_images_for(SDK_LIST, "aarch64");
     let pkgs: Vec<&str> = images.iter().map(|i| i.pkg.as_str()).collect();
     assert_eq!(
         pkgs,
@@ -140,7 +140,7 @@ Available packages:
 
 #[test]
 fn sdkmanager_slash_format_normalizes_to_semicolon_pkgs() {
-    let images = parse_sdkmanager_images(SDK_LIST_SLASH);
+    let images = parse_sdkmanager_images_for(SDK_LIST_SLASH, "aarch64");
     let pkgs: Vec<&str> = images.iter().map(|i| i.pkg.as_str()).collect();
     assert_eq!(
         pkgs,
@@ -173,7 +173,7 @@ Available packages:
   system-images/android-35/google_apis/arm64-v8a                                          9.0.0                                       Google APIs ARM 64 v8a System Image
   system-images/android-36/google_apis/arm64-v8a                                          8.0.0                                       Google APIs ARM 64 v8a System Image
 ";
-    let images = parse_sdkmanager_images(mixed);
+    let images = parse_sdkmanager_images_for(mixed, "aarch64");
     assert_eq!(images.len(), 2);
     assert_eq!(images[0].pkg, "system-images;android-36;google_apis;arm64-v8a");
     assert_eq!(images[1].pkg, "system-images;android-35;google_apis;arm64-v8a");

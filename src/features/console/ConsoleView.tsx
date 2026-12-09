@@ -35,7 +35,7 @@ import { Menu, type MenuOption } from "../../components/ui/Menu";
 import { useDropdownPosition } from "../../components/ui/popover";
 import { toast } from "../../components/ui/toast";
 import { isLogLine, type AppProcess, type ConsoleColumns, type LogStatus, type PaneMode } from "../../store/console-types";
-import { buildExportText, buildRows, computeLineStats, filterEntries } from "./rows";
+import { buildExportText, buildRows, computeLineStats, filterEntries, tailAdvanced, tailMark, type TailMark } from "./rows";
 import { resolveAppFilter, syncFocusApp } from "./appfilter";
 import { LogRow } from "./LogRow";
 import { CrashCard } from "./CrashCard";
@@ -216,7 +216,7 @@ export function ConsoleView() {
   });
 
   const stick = useRef(true);
-  const prevCount = useRef(0);
+  const prevTail = useRef<TailMark>({ length: 0, last: null });
 
   function onScroll() {
     const el = parentRef.current;
@@ -225,13 +225,14 @@ export function ConsoleView() {
   }
 
   useEffect(() => {
-    if (rows.length === prevCount.current) return;
-    prevCount.current = rows.length;
-    if (!stick.current) return;
+    const next = tailMark(rows);
+    const advanced = tailAdvanced(prevTail.current, next);
+    prevTail.current = next;
+    if (!advanced || !stick.current) return;
     requestAnimationFrame(() => {
       virtualizer.scrollToIndex(rows.length - 1, { align: "end" });
     });
-  }, [rows.length, virtualizer]);
+  }, [rows, virtualizer]);
 
   const splitRef = useRef<HTMLDivElement>(null);
   const [shellHeight, setShellHeight] = useState<number | null>(null);

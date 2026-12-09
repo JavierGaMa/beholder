@@ -1,4 +1,4 @@
-use bh_device::{apply_basic_fix, run_checks, CheckStatus, FixId};
+use bh_device::{apply_basic_fix, run_checks, run_checks_at, sync_clock, CheckStatus, FixId};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
@@ -71,20 +71,27 @@ fn healthy_emulator_all_ok() {
     runner.push("null\n", true);
     runner.push("off\n", true);
 
+    runner.push("1000030\n", true);
+
     let always_alive = |_: u16| true;
-    let checks = run_checks(
+    let checks = run_checks_at(
         runner.as_ref(),
         "emulator-5554",
         Some(true),
         &always_alive,
         None,
+        1_000_000,
     );
     assert!(
         checks.iter().all(|c| c.status == CheckStatus::Ok),
         "{:?}",
         checks
     );
-    assert_eq!(checks.len(), 9);
+    assert_eq!(checks.len(), 10);
+    let clock = checks.iter().find(|c| c.id == "clock").unwrap();
+    assert_eq!(clock.title, "Device clock");
+    assert_eq!(clock.detail, "Device clock matches this computer");
+    assert_eq!(clock.fix, None);
 }
 
 #[test]
@@ -274,4 +281,112 @@ fn phone_dead_loopback_proxy_offers_fix() {
     assert_eq!(proxy.status, CheckStatus::Fail);
     assert_eq!(proxy.fix, Some(FixId::ClearProxy));
     assert!(proxy.detail.contains("dead port"));
+}
+
+fn clock_checks(device_reply: Option<&str>, host_epoch: i64) -> Vec<bh_device::DoctorCheck> {
+    let runner = ScriptedRunner {
+        outputs: Mutex::new(VecDeque::new()),
+    };
+    for _ in 0..10 {
+        runner.push("", true);
+    }
+    match device_reply {
+        Some(out) => runner.push(out, true),
+        None => runner.push("", false),
+    }
+    run_checks_at(&runner, "emulator-5554", None, &|_| true, None, host_epoch)
+}
+
+fn clock_of(checks: &[bh_device::DoctorCheck]) -> &bh_device::DoctorCheck {
+    checks.iter().find(|c| c.id == "clock").unwrap()
+}
+
+#[test]
+fn a_clock_hours_behind_fails_with_a_human_difference_and_a_fix() {
+    let host = 1_000_000;
+    let checks = clock_checks(Some(&format!("{}\n", host - (3 * 3600 + 9 * 60 + 20))), host);
+    let clock = clock_of(&checks);
+    assert_eq!(clock.status, CheckStatus::Fail);
+    assert_eq!(
+        clock.detail,
+        "Device clock is 3 h 9 min behind this computer; HTTPS certificates will be rejected"
+    );
+    assert_eq!(clock.fix, Some(FixId::SyncClock));
+}
+
+#[test]
+fn a_clock_ahead_says_ahead() {
+    let checks = clock_checks(Some("1000300\n"), 1_000_000);
+    let clock = clock_of(&checks);
+    assert_eq!(clock.status, CheckStatus::Fail);
+    assert_eq!(
+        clock.detail,
+        "Device clock is 5 min ahead of this computer; HTTPS certificates will be rejected"
+    );
+}
+
+#[test]
+fn sixty_seconds_of_difference_still_passes_and_sixty_one_fails() {
+    assert_eq!(clock_of(&clock_checks(Some("999940\n"), 1_000_000)).status, CheckStatus::Ok);
+    assert_eq!(clock_of(&clock_checks(Some("1000060\n"), 1_000_000)).status, CheckStatus::Ok);
+    assert_eq!(clock_of(&clock_checks(Some("999939\n"), 1_000_000)).status, CheckStatus::Fail);
+}
+
+#[test]
+fn an_unreadable_device_clock_is_a_warning_not_a_pass() {
+    for reply in [None, Some("not a number\n")] {
+        let checks = clock_checks(reply, 1_000_000);
+        let clock = clock_of(&checks);
+        assert_eq!(clock.status, CheckStatus::Warn);
+        assert_eq!(clock.detail, "Cannot read the device clock");
+        assert_eq!(clock.fix, None);
+    }
+}
+
+#[test]
+fn the_clock_check_reads_the_epoch_with_date() {
+    let runner = bh_device::FakeRunner::new();
+    runner.enqueue_ok("1000000\n");
+    let skew = bh_device::clock_skew_secs(&runner, "emulator-5554", 1_000_000);
+    assert_eq!(skew, Some(0));
+    let calls = runner.calls.lock().unwrap().clone();
+    assert_eq!(calls, vec![vec!["-s", "emulator-5554", "shell", "date +%s"]]);
+}
+
+#[test]
+fn sync_clock_enables_auto_time_then_sets_the_host_time() {
+    let runner = bh_device::FakeRunner::new();
+    runner.enqueue_ok("");
+    runner.enqueue_ok("");
+    sync_clock(&runner, "emulator-5554", 1_765_000_123_456).unwrap();
+    let calls = runner.calls.lock().unwrap().clone();
+    assert_eq!(
+        calls,
+        vec![
+            vec!["-s", "emulator-5554", "shell", "settings put global auto_time 1"],
+            vec!["-s", "emulator-5554", "shell", "cmd alarm set-time 1765000123456"],
+        ]
+    );
+}
+
+#[test]
+fn sync_clock_reports_the_raw_adb_output_on_failure() {
+    let runner = bh_device::FakeRunner::new();
+    runner.enqueue_ok("");
+    runner.enqueue_fail("Error: permission denied");
+    let err = sync_clock(&runner, "R5CT91", 5).unwrap_err().to_string();
+    assert!(err.contains("cmd alarm set-time 5"), "{err}");
+    assert!(err.contains("Error: permission denied"), "{err}");
+}
+
+#[test]
+fn the_sync_fix_goes_through_apply_basic_fix() {
+    let runner = bh_device::FakeRunner::new();
+    runner.enqueue_ok("");
+    runner.enqueue_ok("");
+    apply_basic_fix(&runner, "emulator-5554", FixId::SyncClock).unwrap();
+    let calls = runner.calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0][3], "settings put global auto_time 1");
+    assert!(calls[1][3].starts_with("cmd alarm set-time "));
 }

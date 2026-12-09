@@ -173,24 +173,34 @@ describe("isPageableQuery", () => {
 
 describe("wrapCountQuery", () => {
   it("wraps the trimmed query without its trailing semicolon", () => {
-    expect(wrapCountQuery("  SELECT * FROM t;  ")).toBe("SELECT COUNT(*) FROM (SELECT * FROM t)");
+    expect(wrapCountQuery("  SELECT * FROM t;  ")).toBe("SELECT COUNT(*) FROM (SELECT * FROM t\n)");
   });
 
   it("strips exactly one trailing semicolon", () => {
-    expect(wrapCountQuery("SELECT 1;;")).toBe("SELECT COUNT(*) FROM (SELECT 1;)");
+    expect(wrapCountQuery("SELECT 1;;")).toBe("SELECT COUNT(*) FROM (SELECT 1;\n)");
+  });
+
+  it("keeps the closing paren outside a trailing line comment", () => {
+    expect(wrapCountQuery("SELECT 1 -- note")).toBe("SELECT COUNT(*) FROM (SELECT 1 -- note\n)");
   });
 });
 
 describe("wrapPageQuery", () => {
   it("wraps with limit and offset, emitting OFFSET 0 on the first page", () => {
     expect(wrapPageQuery("SELECT * FROM t", 500, 0)).toBe(
-      "SELECT * FROM (SELECT * FROM t) LIMIT 500 OFFSET 0",
+      "SELECT * FROM (SELECT * FROM t\n) LIMIT 500 OFFSET 0",
     );
   });
 
   it("keeps an inner LIMIT while paging the wrapped result", () => {
     expect(wrapPageQuery("select * from t limit 50;", 500, 500)).toBe(
-      "SELECT * FROM (select * from t limit 50) LIMIT 500 OFFSET 500",
+      "SELECT * FROM (select * from t limit 50\n) LIMIT 500 OFFSET 500",
+    );
+  });
+
+  it("keeps the closing paren outside a trailing line comment", () => {
+    expect(wrapPageQuery("SELECT 1 -- note", 500, 0)).toBe(
+      "SELECT * FROM (SELECT 1 -- note\n) LIMIT 500 OFFSET 0",
     );
   });
 });

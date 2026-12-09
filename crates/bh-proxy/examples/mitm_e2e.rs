@@ -5,7 +5,18 @@ fn main() {
         let _ = std::fs::remove_dir_all(&dir);
         let ca = bh_ca::load_or_create(&dir).unwrap();
         let sink = std::sync::Arc::new(bh_core::RecordingSink::default());
-        let handle = bh_proxy::start_mitm(
+        let hosts = |name: &str| -> Vec<String> {
+            std::env::var(name)
+                .map(|v| v.split(',').filter(|h| !h.is_empty()).map(String::from).collect())
+                .unwrap_or_default()
+        };
+        let rules = bh_proxy::SharedHostRules::default();
+        {
+            let mut rules = rules.write().unwrap();
+            rules.bypass = hosts("BH_BYPASS");
+            rules.block = hosts("BH_BLOCK");
+        }
+        let handle = bh_proxy::start_mitm_with_rules(
             0,
             &ca,
             2_000_000,
@@ -14,7 +25,7 @@ fn main() {
                 port: 8081,
                 enabled: false,
             },
-            Vec::new(),
+            rules,
             Default::default(),
         )
         .await

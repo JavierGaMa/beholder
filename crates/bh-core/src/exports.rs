@@ -35,7 +35,22 @@ fn body_mode(mime: Option<&String>, text: &str) -> &'static str {
 }
 
 fn escape_bruo_value(value: &str) -> String {
-    value.replace('\\', "\\\\").replace('\n', "\\n")
+    value.replace(['\r', '\n'], " ")
+}
+
+fn bruno_body_block(mode: &str, text: &str) -> String {
+    let mut out = format!("body:{} {{\n", mode);
+    for line in text.lines() {
+        if line.is_empty() {
+            out.push('\n');
+        } else {
+            out.push_str("  ");
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out.push_str("}\n");
+    out
 }
 
 pub struct BrunoFile {
@@ -100,11 +115,7 @@ pub fn build_bruno_collection(exchanges: &[HttpExchange], name: &str) -> Vec<Bru
         if let Some(body) = &req.body {
             if !body.is_binary && !body.text.trim().is_empty() {
                 let mode = body_mode(body.mime.as_ref(), &body.text);
-                content.push_str(&format!(
-                    "body:{} {{\n  {}\n}}\n",
-                    mode,
-                    escape_bruo_value(&body.text)
-                ));
+                content.push_str(&bruno_body_block(mode, &body.text));
             }
         }
 
@@ -131,6 +142,17 @@ pub struct PostmanHeader {
 pub struct PostmanBody {
     pub mode: String,
     pub raw: String,
+    pub options: PostmanBodyOptions,
+}
+
+#[derive(Serialize)]
+pub struct PostmanBodyOptions {
+    pub raw: PostmanRawOptions,
+}
+
+#[derive(Serialize)]
+pub struct PostmanRawOptions {
+    pub language: String,
 }
 
 #[derive(Serialize)]
@@ -188,8 +210,13 @@ pub fn build_postman_collection(exchanges: &[HttpExchange], name: &str) -> Postm
                             None
                         } else {
                             Some(PostmanBody {
-                                mode: body_mode(b.mime.as_ref(), &b.text).to_string(),
+                                mode: "raw".to_string(),
                                 raw: b.text.clone(),
+                                options: PostmanBodyOptions {
+                                    raw: PostmanRawOptions {
+                                        language: body_mode(b.mime.as_ref(), &b.text).to_string(),
+                                    },
+                                },
                             })
                         }
                     }),
@@ -298,7 +325,50 @@ mod tests {
             "\"schema\": \"https://schema.getpostman.com/json/collection/v2.1.0/collection.json\""
         ));
         assert!(json.contains("\"name\": \"POST api.dev/login\""));
-        assert!(json.contains("\"mode\": \"json\""));
+        assert!(json.contains("\"mode\": \"raw\""));
         assert!(!json.contains("\"Host\""));
+    }
+
+    #[test]
+    fn postman_body_is_raw_with_language() {
+        let pretty = "{\n  \"a\": \"x\\\\y\",\n  \"b\": [1, 2]\n}";
+        let json_body =
+            BodyCapture::from_bytes(pretty.as_bytes(), Some("application/json".into()), 1000);
+        let text_body = BodyCapture::from_bytes(b"hello", Some("text/plain".into()), 1000);
+        let exchanges = vec![
+            sample(1, "POST", "api.dev/a", "/a", Some(json_body)),
+            sample(2, "POST", "api.dev/b", "/b", Some(text_body)),
+        ];
+        let value: serde_json::Value =
+            serde_json::from_str(&postman_collection_to_string(&exchanges, "n")).unwrap();
+        let first = &value["item"][0]["request"]["body"];
+        assert_eq!(first["mode"], "raw");
+        assert_eq!(first["options"]["raw"]["language"], "json");
+        assert_eq!(first["raw"], pretty);
+        let second = &value["item"][1]["request"]["body"];
+        assert_eq!(second["mode"], "raw");
+        assert_eq!(second["options"]["raw"]["language"], "text");
+    }
+
+    #[test]
+    fn bruno_body_lines_are_verbatim() {
+        let pretty = "{\n  \"a\": \"x\\\\y\\n\",\n\n  \"b\": {\n    \"c\": 1\n  }\n}";
+        let body =
+            BodyCapture::from_bytes(pretty.as_bytes(), Some("application/json".into()), 1000);
+        let files =
+            build_bruno_collection(&[sample(1, "POST", "api.dev/a", "/a", Some(body))], "n");
+        let content = &files[1].content;
+        let start = content.find("body:json {\n").unwrap() + "body:json {\n".len();
+        let rest = &content[start..];
+        let end = rest.find("\n}\n").unwrap();
+        let block: Vec<String> = rest[..end]
+            .lines()
+            .map(|l| l.strip_prefix("  ").unwrap_or(l).to_string())
+            .collect();
+        let original: Vec<String> = pretty.lines().map(str::to_string).collect();
+        assert_eq!(block, original);
+        let reparsed: serde_json::Value = serde_json::from_str(&block.join("\n")).unwrap();
+        let expected: serde_json::Value = serde_json::from_str(pretty).unwrap();
+        assert_eq!(reparsed, expected);
     }
 }

@@ -64,3 +64,7 @@ The WebSockets view lists connections with a live frame timeline (sent and recei
 ::: info WebSocket close events
 Android does not expose a close callback through the proxy layer, so connections may keep showing as open after they end.
 :::
+
+## If Beholder exits unexpectedly
+
+While a capture runs, Beholder keeps a small guardian process alongside it. If Beholder is closed abnormally (a crash or a forced quit), the guardian restores the device proxy within about a second, so the app on the device keeps its network access. A normal stop or quit tells the guardian to exit without changing the device.

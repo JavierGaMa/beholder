@@ -1,5 +1,5 @@
-use crate::decode::decode_content_encoding;
-use crate::{MetroBypass, SharedRoutes};
+use crate::decode::{decode_content_encoding, decode_content_encoding_prefix};
+use crate::{host_matches, HostStats, MetroBypass, SharedHostRules, SharedRoutes};
 use bh_core::types::*;
 use bh_core::TrafficSink;
 use futures::SinkExt;
@@ -14,11 +14,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
+const ENCODED_PREFIX_MIN: usize = 1024 * 1024;
+
 pub struct Shared {
     pub sink: Arc<dyn TrafficSink>,
     pub cap: usize,
     pub metro: MetroBypass,
-    pub tls_hosts: Vec<String>,
+    pub host_rules: SharedHostRules,
+    pub host_stats: Arc<HostStats>,
     pub routes: SharedRoutes,
     pub next_exchange: AtomicU64,
 }
@@ -43,7 +46,8 @@ impl RecordingHttpHandler {
         sink: Arc<dyn TrafficSink>,
         cap: usize,
         metro: MetroBypass,
-        tls_hosts: Vec<String>,
+        host_rules: SharedHostRules,
+        host_stats: Arc<HostStats>,
         routes: SharedRoutes,
     ) -> Self {
         RecordingHttpHandler {
@@ -51,7 +55,8 @@ impl RecordingHttpHandler {
                 sink,
                 cap,
                 metro,
-                tls_hosts,
+                host_rules,
+                host_stats,
                 routes,
                 next_exchange: AtomicU64::new(1),
             }),
@@ -79,11 +84,21 @@ fn header_str(headers: &HeaderMap, name: &str) -> Option<String> {
 }
 
 fn rebuild_body(parts_headers: &mut HeaderMap, bytes: bytes::Bytes) -> Body {
-    parts_headers.remove("transfer-encoding");
-    if let Ok(len) = bytes.len().to_string().parse() {
-        parts_headers.insert("content-length", len);
+    let was_chunked = parts_headers.remove("transfer-encoding").is_some();
+    let needs_length =
+        !bytes.is_empty() && (was_chunked || !parts_headers.contains_key("content-length"));
+    if needs_length {
+        if let Ok(len) = bytes.len().to_string().parse() {
+            parts_headers.insert("content-length", len);
+        }
     }
     Body::from(Full::new(bytes))
+}
+
+fn bad_gateway() -> Response<Body> {
+    let mut res = Response::new(Body::empty());
+    *res.status_mut() = StatusCode::BAD_GATEWAY;
+    res
 }
 
 fn protocol_label(version: hudsucker::hyper::Version) -> String {
@@ -125,7 +140,31 @@ pub(crate) fn is_metro_destination(uri: &hudsucker::hyper::Uri, metro: MetroBypa
 }
 
 fn host_in_bypass(host: Option<&str>, hosts: &[String]) -> bool {
-    host.is_some_and(|h| hosts.iter().any(|b| b.eq_ignore_ascii_case(h)))
+    matching_pattern(host, hosts).is_some()
+}
+
+fn matching_pattern<'a>(host: Option<&str>, patterns: &'a [String]) -> Option<&'a str> {
+    let host = host?;
+    patterns
+        .iter()
+        .find(|p| host_matches(p, host))
+        .map(String::as_str)
+}
+
+fn request_host(uri: &hudsucker::hyper::Uri, headers: &HeaderMap) -> Option<String> {
+    match uri.host() {
+        Some(host) => Some(host.to_string()),
+        None => header_str(headers, "host")?
+            .parse::<Authority>()
+            .ok()
+            .map(|a| a.host().to_string()),
+    }
+}
+
+fn blocked() -> Response<Body> {
+    let mut res = Response::new(Body::from("blocked by a Beholder host rule"));
+    *res.status_mut() = StatusCode::FORBIDDEN;
+    res
 }
 
 fn bypasses_intercept(
@@ -223,6 +262,15 @@ impl HttpHandler for RecordingHttpHandler {
         _ctx: &HttpContext,
         req: Request<Body>,
     ) -> RequestOrResponse {
+        let blocked_by = {
+            let rules = self.shared.host_rules.read().unwrap_or_else(|e| e.into_inner());
+            matching_pattern(req.uri().host(), &rules.block).map(str::to_string)
+        };
+        if let Some(pattern) = blocked_by {
+            self.shared.host_stats.record_hit(&pattern);
+            self.bypassing = true;
+            return blocked().into();
+        }
         if req.method() == hudsucker::hyper::Method::CONNECT {
             let (mut parts, body) = req.into_parts();
             parts.uri = rewrite_emulator_host(&parts.uri);
@@ -234,6 +282,9 @@ impl HttpHandler for RecordingHttpHandler {
             let (mut parts, body) = req.into_parts();
             apply_emulator_rewrite(&mut parts.uri, &mut parts.headers);
             return Request::from_parts(parts, body).into();
+        }
+        if let Some(host) = request_host(req.uri(), req.headers()) {
+            self.shared.host_stats.record_decrypted(&host);
         }
         let id = self.shared.next_exchange.fetch_add(1, Ordering::SeqCst);
         self.current = Some(id);
@@ -260,7 +311,9 @@ impl HttpHandler for RecordingHttpHandler {
         let hdrs = headers_to_domain(&parts.headers);
         let mime = header_str(&parts.headers, "content-type");
 
-        let (body_capture, rebuilt_body) = match body.collect().await {
+        let collected = body.collect().await;
+        let request_failed = collected.is_err();
+        let (body_capture, rebuilt_body) = match collected {
             Ok(collected) => {
                 let bytes = collected.to_bytes();
                 let cap_bytes = if bytes.len() > self.shared.cap {
@@ -291,6 +344,42 @@ impl HttpHandler for RecordingHttpHandler {
             },
         });
 
+        if !request_failed && is_websocket_upgrade(&parts.headers) {
+            let elapsed = self.start.map(|s| s.elapsed().as_millis() as u64);
+            self.shared.sink.emit(TrafficEvent::ExchangeCompleted {
+                id,
+                response: HttpResponse {
+                    status: StatusCode::SWITCHING_PROTOCOLS.as_u16(),
+                    headers: vec![
+                        Header {
+                            name: "connection".into(),
+                            value: "Upgrade".into(),
+                        },
+                        Header {
+                            name: "upgrade".into(),
+                            value: "websocket".into(),
+                        },
+                    ],
+                    body: None,
+                    ended_at: now_ms(),
+                },
+                timing: Timing {
+                    ttfb_ms: elapsed,
+                    download_ms: Some(0),
+                    total_ms: elapsed,
+                },
+                protocol: protocol_label(parts.version),
+            });
+        }
+
+        if request_failed {
+            self.shared.sink.emit(TrafficEvent::ExchangeFailed {
+                id,
+                error: "request body read failed".to_string(),
+            });
+            return bad_gateway().into();
+        }
+
         match forward {
             Some(forward) => {
                 parts.uri = forward.uri;
@@ -314,9 +403,7 @@ impl HttpHandler for RecordingHttpHandler {
                 .sink
                 .emit(TrafficEvent::ExchangeFailed { id, error });
         }
-        let mut res = Response::new(Body::empty());
-        *res.status_mut() = StatusCode::BAD_GATEWAY;
-        res
+        bad_gateway()
     }
 
     async fn handle_response(&mut self, _ctx: &HttpContext, res: Response<Body>) -> Response<Body> {
@@ -340,9 +427,16 @@ impl HttpHandler for RecordingHttpHandler {
             let protocol = protocol_label(parts.version);
             let (mut tx, rx) =
                 futures::channel::mpsc::channel::<Result<bytes::Bytes, Error>>(32);
+            let encoded = encoding.is_some();
+            let keep = if encoded {
+                cap.saturating_mul(8).max(ENCODED_PREFIX_MIN)
+            } else {
+                cap
+            };
             tokio::spawn(async move {
                 let mut prefix: Vec<u8> = Vec::new();
                 let mut total = 0usize;
+                let mut stream_error: Option<String> = None;
                 while let Some(frame) = body.frame().await {
                     match frame {
                         Ok(f) => {
@@ -351,8 +445,8 @@ impl HttpHandler for RecordingHttpHandler {
                                 Err(_) => continue,
                             };
                             total += data.len();
-                            if prefix.len() < cap {
-                                let take = std::cmp::min(cap - prefix.len(), data.len());
+                            if prefix.len() < keep {
+                                let take = std::cmp::min(keep - prefix.len(), data.len());
                                 prefix.extend_from_slice(&data[..take]);
                             }
                             if tx.send(Ok(data)).await.is_err() {
@@ -360,17 +454,40 @@ impl HttpHandler for RecordingHttpHandler {
                             }
                         }
                         Err(e) => {
+                            stream_error = Some(e.to_string());
                             let _ = tx.send(Err(e)).await;
                             break;
                         }
                     }
                 }
-                let capture = match decode_content_encoding(&prefix, encoding.as_deref()) {
+                if let Some(error) = stream_error {
+                    sink.emit(TrafficEvent::ExchangeFailed { id, error });
+                    return;
+                }
+                let capture = match decode_content_encoding_prefix(
+                    &prefix,
+                    encoding.as_deref(),
+                ) {
                     Some(decoded) => {
-                        BodyCapture::from_prefix(&decoded, mime, cap, decoded.len())
-                            .with_wire_size(total)
+                        let complete = total <= prefix.len();
+                        let mut capture = BodyCapture::from_prefix(
+                            &decoded[..decoded.len().min(cap)],
+                            mime,
+                            cap,
+                            if complete { decoded.len() } else { decoded.len().max(cap + 1) },
+                        )
+                        .with_wire_size(total);
+                        if !complete {
+                            capture.truncated = true;
+                        }
+                        capture
                     }
-                    None => BodyCapture::from_prefix(&prefix, mime, cap, total),
+                    None => BodyCapture::from_prefix(
+                        &prefix[..prefix.len().min(cap)],
+                        mime,
+                        cap,
+                        total,
+                    ),
                 };
                 let total_ms = start.map(|s| s.elapsed().as_millis() as u64);
                 let download_ms = total_ms.map(|t| t.saturating_sub(ttfb_ms.unwrap_or(0)));
@@ -393,18 +510,22 @@ impl HttpHandler for RecordingHttpHandler {
             return Response::from_parts(parts, Body::from_stream(rx));
         }
 
-        let (body_capture, final_body) = match body.collect().await {
-            Ok(collected) => {
-                let bytes = collected.to_bytes();
-                let decoded = decode_content_encoding(&bytes, encoding.as_deref())
-                    .unwrap_or_else(|| bytes.to_vec());
-                let capture =
-                    BodyCapture::from_bytes(&decoded, mime, self.shared.cap).with_wire_size(bytes.len());
-                let rebuilt = rebuild_body(&mut parts.headers, bytes);
-                (Some(capture), rebuilt)
+        let collected = match body.collect().await {
+            Ok(collected) => collected,
+            Err(e) => {
+                self.shared.sink.emit(TrafficEvent::ExchangeFailed {
+                    id,
+                    error: e.to_string(),
+                });
+                return bad_gateway();
             }
-            Err(_) => (None, Body::empty()),
         };
+        let bytes = collected.to_bytes();
+        let decoded =
+            decode_content_encoding(&bytes, encoding.as_deref()).unwrap_or_else(|| bytes.to_vec());
+        let body_capture =
+            Some(BodyCapture::from_bytes(&decoded, mime, self.shared.cap).with_wire_size(bytes.len()));
+        let final_body = rebuild_body(&mut parts.headers, bytes);
 
         let total_ms = start.map(|s| s.elapsed().as_millis() as u64);
         let download_ms = total_ms.map(|t| t.saturating_sub(ttfb_ms.unwrap_or(0)));
@@ -429,7 +550,24 @@ impl HttpHandler for RecordingHttpHandler {
     }
 
     async fn should_intercept(&mut self, _ctx: &HttpContext, req: &Request<Body>) -> bool {
-        !bypasses_intercept(req.uri(), self.shared.metro, &self.shared.tls_hosts)
+        let skipped_by = {
+            let rules = self.shared.host_rules.read().unwrap_or_else(|e| e.into_inner());
+            if let Some(pattern) = matching_pattern(req.uri().host(), &rules.skip) {
+                Some(pattern.to_string())
+            } else if bypasses_intercept(req.uri(), self.shared.metro, &rules.bypass) {
+                return false;
+            } else {
+                None
+            }
+        };
+        if let Some(pattern) = skipped_by {
+            self.shared.host_stats.record_hit(&pattern);
+            return false;
+        }
+        if let Some(host) = req.uri().host() {
+            self.shared.host_stats.record_connect(host);
+        }
+        true
     }
 }
 
@@ -600,6 +738,19 @@ mod tests {
             &uri("sub.localhost:443"),
             metro_off,
             &hosts
+        ));
+
+        let wild = vec!["*.b2clogin.com".to_string()];
+        assert!(bypasses_intercept(
+            &uri("Tenant.b2clogin.com:443"),
+            metro_off,
+            &wild
+        ));
+        assert!(!bypasses_intercept(&uri("b2clogin.com:443"), metro_off, &wild));
+        assert!(!bypasses_intercept(
+            &uri("evilb2clogin.com:443"),
+            metro_off,
+            &wild
         ));
 
         assert!(bypasses_intercept(&uri("127.0.0.1:8081"), metro_on, &[]));

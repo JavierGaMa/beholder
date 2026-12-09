@@ -56,6 +56,23 @@ export async function openExternal(url: string): Promise<void> {
 
 const routesMock = createRoutesMock(typeof window === "undefined" ? "" : (window.location?.search ?? ""));
 
+let mockHostRules: { host: string; action: "skip" | "block"; enabled: boolean; hits: number }[] = [
+  { host: "*.b2clogin.com", action: "skip", enabled: true, hits: 14 },
+  { host: "ads.example.com", action: "block", enabled: true, hits: 9 },
+  { host: "old.example.com", action: "skip", enabled: false, hits: 0 },
+];
+
+let mockAlwaysHosts = ["www.google.com", "connectivitycheck.gstatic.com", "play.googleapis.com"];
+
+function hostRulesSnapshot() {
+  const ruled = new Set(mockHostRules.filter((r) => r.enabled).map((r) => r.host));
+  return {
+    rules: mockHostRules,
+    failing: ["login.example.com"].filter((host) => !ruled.has(host)),
+    always: mockAlwaysHosts,
+  };
+}
+
 async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   if (ROUTE_MOCK_COMMANDS.includes(cmd)) return routesMock.invoke(cmd, args) as Promise<T>;
   switch (cmd) {
@@ -112,6 +129,14 @@ async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>): Promi
         { package: "com.example.shop", pid: 4211 },
         { package: "com.example.bank", pid: null },
       ] as T;
+    case "host_rules":
+      return hostRulesSnapshot() as T;
+    case "set_host_rules":
+      mockHostRules = ((args?.rules as { host: string; action: "skip" | "block"; enabled: boolean }[]) ?? []).map(
+        (r) => ({ ...r, hits: mockHostRules.find((m) => m.host === r.host)?.hits ?? 0 }),
+      );
+      mockAlwaysHosts = (args?.always as string[] | undefined) ?? mockAlwaysHosts;
+      return hostRulesSnapshot() as T;
     case "current_proxy":
       return null as T;
     case "format_curl":

@@ -3,7 +3,7 @@ mod parse;
 
 use crate::{Accumulator, ScreenMap};
 use parse::{Facts, Value};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
 const EXTENSIONS: [&str; 4] = ["ts", "tsx", "js", "jsx"];
@@ -127,22 +127,38 @@ impl Project {
     }
 
     fn binding(&self, file: &Path, local: &str, hops: u8) -> Option<(PathBuf, String)> {
+        self.binding_in(file, local, hops, &mut HashSet::new())
+    }
+
+    fn binding_in(
+        &self,
+        file: &Path,
+        local: &str,
+        hops: u8,
+        seen: &mut HashSet<(PathBuf, String)>,
+    ) -> Option<(PathBuf, String)> {
         match self.files.get(file)?.imports.get(local) {
-            Some((specifier, imported)) => self.export(&self.module(file, specifier)?, imported, hops + 1),
+            Some((specifier, imported)) => self.export(&self.module(file, specifier)?, imported, hops + 1, seen),
             None => Some((file.to_path_buf(), local.to_string())),
         }
     }
 
-    fn export(&self, file: &Path, name: &str, hops: u8) -> Option<(PathBuf, String)> {
-        if hops > MAX_HOPS {
+    fn export(
+        &self,
+        file: &Path,
+        name: &str,
+        hops: u8,
+        seen: &mut HashSet<(PathBuf, String)>,
+    ) -> Option<(PathBuf, String)> {
+        if hops > MAX_HOPS || !seen.insert((file.to_path_buf(), name.to_string())) {
             return None;
         }
         let facts = self.files.get(file)?;
         if let Some((specifier, original)) = facts.reexports.get(name) {
-            return self.export(&self.module(file, specifier)?, original, hops + 1);
+            return self.export(&self.module(file, specifier)?, original, hops + 1, seen);
         }
         if let Some(local) = facts.exports.get(name) {
-            return self.binding(file, local, hops + 1);
+            return self.binding_in(file, local, hops + 1, seen);
         }
         let here = Some((file.to_path_buf(), name.to_string()));
         if name == "default" || facts.declared.contains(name) || facts.stars.is_empty() {
@@ -150,7 +166,7 @@ impl Project {
         }
         facts.stars.iter().find_map(|specifier| {
             let target = self.module(file, specifier)?;
-            let found = self.export(&target, name, hops + 1)?;
+            let found = self.export(&target, name, hops + 1, seen)?;
             self.files.get(&found.0)?.declared.contains(&found.1).then_some(found)
         })
     }

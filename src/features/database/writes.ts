@@ -1,3 +1,5 @@
+import { classifyCell } from "./dbdisplay";
+
 const WRITE_KEYWORDS = new Set([
   "insert",
   "update",
@@ -59,12 +61,30 @@ export function cellLiteral(value: number | string | null): string {
 }
 
 export function cellValueFromInput(text: string, original: unknown): number | string | null {
-  if (text === "") return null;
+  if (text === "") return original == null ? null : "";
   if (typeof original === "number") {
     const parsed = Number(text.trim());
     if (text.trim() !== "" && Number.isFinite(parsed)) return parsed;
   }
   return text;
+}
+
+export type CellEdit = { commit: false } | { commit: true; value: number | string | null };
+
+export function resolveCellEdit(text: string, original: unknown): CellEdit {
+  const display = classifyCell(original);
+  if (display.kind === "blob") return { commit: false };
+  const initial = display.kind === "null" ? "" : display.text;
+  if (text === initial) return { commit: false };
+  return { commit: true, value: cellValueFromInput(text, original) };
+}
+
+export function repullNeedsConfirm(input: {
+  viewerOpen: boolean;
+  snapshotDirty: boolean;
+  pendingCount: number;
+}): boolean {
+  return input.viewerOpen && (input.snapshotDirty || input.pendingCount > 0);
 }
 
 export function cellUpdateSql(

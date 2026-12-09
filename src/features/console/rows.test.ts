@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildExportText, buildRows, computeLineStats, filterEntries, formatLogLine } from "./rows";
+import { buildExportText, buildRows, computeLineStats, filterEntries, formatLogLine, tailAdvanced, tailMark } from "./rows";
 import type { ConsoleEntry, LogLine } from "../../store/console-types";
 
 function line(partial: Partial<LogLine> = {}): LogLine {
@@ -205,3 +205,28 @@ describe("filterEntries", () => {
 function isLog(e: ConsoleEntry): e is LogLine {
   return !("kind" in e);
 }
+
+describe("tailAdvanced", () => {
+  it("detects a new tail when the ring is capped and length stays constant", () => {
+    const a = line({ message: "a" });
+    const b = line({ message: "b" });
+    const c = line({ message: "c" });
+    const before = tailMark(buildRows([a, b], { collapse: false }));
+    const after = tailMark(buildRows([b, c], { collapse: false }));
+    expect(after.length).toBe(before.length);
+    expect(tailAdvanced(before, after)).toBe(true);
+  });
+
+  it("is false when nothing changed and when rows are empty", () => {
+    const a = line({ message: "a" });
+    const m = tailMark(buildRows([a], { collapse: false }));
+    expect(tailAdvanced(m, tailMark(buildRows([a], { collapse: false })))).toBe(false);
+    expect(tailAdvanced(m, tailMark([]))).toBe(false);
+  });
+
+  it("is true when length grows", () => {
+    const a = line({ message: "a" });
+    const b = line({ message: "b" });
+    expect(tailAdvanced(tailMark(buildRows([a])), tailMark(buildRows([a, b])))).toBe(true);
+  });
+});

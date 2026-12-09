@@ -98,9 +98,16 @@ fn run(
     retry: Box<dyn RetryPolicy>,
 ) {
     let mut attempt: u32 = 0;
+    let mut connected_before = false;
     while !stop.load(Ordering::SeqCst) {
-        match factory.open(&serial, &buffers) {
+        let opened = if connected_before {
+            factory.open_resumed(&serial, &buffers)
+        } else {
+            factory.open(&serial, &buffers)
+        };
+        match opened {
             Ok(mut stream) => {
+                connected_before = true;
                 attempt = 0;
                 sink.emit(ConsoleEvent::Status(LogStatus::Streaming));
                 let mut parser = LogParser::new();
@@ -203,6 +210,10 @@ mod tests {
     impl<F: LogStreamFactory> LogStreamFactory for SharedFactory<F> {
         fn open(&self, serial: &str, buffers: &[LogBuffer]) -> Result<Box<dyn LogStream>, ConsoleError> {
             self.0.open(serial, buffers)
+        }
+
+        fn open_resumed(&self, serial: &str, buffers: &[LogBuffer]) -> Result<Box<dyn LogStream>, ConsoleError> {
+            self.0.open_resumed(serial, buffers)
         }
     }
 
@@ -383,6 +394,26 @@ mod tests {
         assert!(factory.open_count() >= 2);
         let opens = factory.opens.lock().unwrap().clone();
         assert_eq!(opens[0], ("emulator-5554".to_string(), vec![LogBuffer::Main]));
+    }
+
+    #[test]
+    fn reconnects_resume_instead_of_replaying() {
+        let sink = Arc::new(RecordingConsoleSink::new());
+        let factory = Arc::new(FakeLogStreamFactory::new());
+        factory.push_lines(vec!["08-28 14:23:01.100  1  1 I A: one"]);
+        factory.push_lines(vec!["08-28 14:23:01.200  1  1 I A: two"]);
+        let handle = LogSession::spawn_with_retry(
+            Box::new(SharedFactory(factory.clone())),
+            "emu".into(),
+            vec![],
+            LogFilter::default(),
+            sink.clone(),
+            Box::new(FastPolicy),
+        );
+        assert!(wait_for(Duration::from_secs(2), || factory.open_count() >= 3));
+        handle.stop();
+        let resumes = factory.resumes.lock().unwrap().clone();
+        assert_eq!(resumes[..3], [false, true, true]);
     }
 
     #[test]

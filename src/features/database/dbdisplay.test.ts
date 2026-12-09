@@ -11,6 +11,7 @@ import {
   prefillQuery,
   pushHistory,
   queryResultToPage,
+  columnKey,
   shortPackage,
   snapshotKey,
   sortDatabases,
@@ -150,6 +151,10 @@ describe("formatRowCount", () => {
     expect(formatRowCount(0)).toBe("0");
     expect(formatRowCount(1234567)).toBe("1,234,567");
   });
+
+  it("shows an unknown count as a question mark", () => {
+    expect(formatRowCount(null)).toBe("?");
+  });
 });
 
 describe("formatPulledAt", () => {
@@ -287,17 +292,29 @@ describe("queryResultToPage", () => {
       truncated: false,
       elapsed_ms: 4,
     });
-    expect(page.columns).toEqual([
-      { name: "id", decl_type: null },
-      { name: "name", decl_type: null },
-    ]);
-    expect(page.rows).toEqual([
-      { id: 1, name: "ada" },
-      { id: 2, name: null },
+    expect(page.columns.map((c) => c.name)).toEqual(["id", "name"]);
+    expect(page.rows.map((r) => page.columns.map((c) => r[columnKey(c)]))).toEqual([
+      [1, "ada"],
+      [2, null],
     ]);
     expect(page.total_rows).toBe(2);
     expect(page.offset).toBe(0);
     expect(page.limit).toBe(2);
+  });
+
+  it("keeps duplicate column names in separate positional cells", () => {
+    const page = queryResultToPage({
+      columns: ["id", "id"],
+      rows: [[1, 2]],
+      row_count: 1,
+      truncated: false,
+      elapsed_ms: 1,
+    });
+    expect(new Set(page.columns.map((c) => columnKey(c))).size).toBe(2);
+    const [a, b] = page.columns;
+    expect(columnKey(a)).not.toBe(columnKey(b));
+    expect(page.rows[0][columnKey(a)]).toBe(1);
+    expect(page.rows[0][columnKey(b)]).toBe(2);
   });
 
   it("keeps an empty result renderable with zero rows", () => {
@@ -309,7 +326,7 @@ describe("queryResultToPage", () => {
       elapsed_ms: 1,
     });
     expect(page.rows).toEqual([]);
-    expect(page.columns).toEqual([{ name: "a", decl_type: null }]);
+    expect(page.columns.map((c) => c.name)).toEqual(["a"]);
     expect(page.total_rows).toBe(0);
   });
 });

@@ -11,6 +11,7 @@ import {
   Pin,
   Plug,
   Route,
+  ShieldOff,
   RouteOff,
   Search,
   Settings,
@@ -46,11 +47,12 @@ export interface PaletteHandlers {
   focusSearch: () => void;
 }
 
-const VIEW_COMMANDS: { view: View; label: string; icon: PaletteIcon; shortcut: string }[] = [
+const VIEW_COMMANDS: { view: View; label: string; icon: PaletteIcon; shortcut?: string }[] = [
   { view: "requests", label: "Go to Requests", icon: ArrowLeftRight, shortcut: "1" },
   { view: "websockets", label: "Go to WebSockets", icon: Waves, shortcut: "2" },
   { view: "metrics", label: "Go to Metrics", icon: Gauge, shortcut: "3" },
   { view: "routes", label: "Go to Routes", icon: Route, shortcut: "4" },
+  { view: "hosts", label: "Go to Hosts", icon: ShieldOff },
   { view: "emulators", label: "Go to Emulators", icon: MonitorSmartphone, shortcut: "5" },
   { view: "apks", label: "Go to APKs", icon: Package, shortcut: "6" },
   { view: "database", label: "Go to Databases", icon: Database, shortcut: "7" },

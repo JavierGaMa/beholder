@@ -30,6 +30,6 @@ With the [Beholder companion app](https://github.com/JavierGaMa/BeholdersApk/rel
 
 ## Limits
 
-- Without the companion, the global proxy affects the whole phone. Apps that do not trust the certificate fail their HTTPS requests while capturing; hosts in `tls_bypass_hosts` in `config.toml` are relayed untouched.
+- Without the companion, the global proxy affects the whole phone. Apps that do not trust the certificate fail their HTTPS requests while capturing; hosts in `tls_bypass_hosts` in `config.toml` are relayed untouched, see [Ignoring and blocking hosts](/config/#ignoring-and-blocking-hosts).
 - Clients that ignore the system proxy or pin certificates are not captured.
 - iPhones are not supported.

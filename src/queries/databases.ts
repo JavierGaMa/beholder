@@ -1,3 +1,4 @@
+import { useCallback } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { invoke } from "../lib/tauri";
 import type { AppProcess } from "../store/console-types";
@@ -16,17 +17,18 @@ export interface SnapshotInfo {
 
 export interface TableSummary {
   name: string;
-  row_count: number;
+  row_count: number | null;
 }
 
 export interface TableColumn {
   name: string;
   decl_type: string | null;
+  key?: string;
 }
 
 export interface TableSchema {
   name: string;
-  row_count: number;
+  row_count: number | null;
   columns: TableColumn[];
 }
 
@@ -207,7 +209,7 @@ export function useApplyDbToDevice() {
 
 export function useInvalidateDatabases(serial: string, pkg: string | null) {
   const queryClient = useQueryClient();
-  return () => {
+  return useCallback(() => {
     const targets = [queryClient.invalidateQueries({ queryKey: ["console-apps", serial] })];
     if (pkg != null) {
       targets.push(
@@ -215,5 +217,5 @@ export function useInvalidateDatabases(serial: string, pkg: string | null) {
       );
     }
     return Promise.all(targets);
-  };
+  }, [queryClient, serial, pkg]);
 }

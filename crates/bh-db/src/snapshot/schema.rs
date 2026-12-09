@@ -29,13 +29,13 @@ pub fn tables(conn: &Connection) -> Result<Vec<TableSummary>, DbError> {
     drop(stmt);
     let mut summaries = Vec::with_capacity(names.len());
     for name in names {
-        let count: i64 = conn
+        let count = conn
             .query_row(
                 &format!("SELECT COUNT(*) FROM {}", quote_ident(&name)),
                 [],
-                |row| row.get(0),
+                |row| row.get::<_, i64>(0),
             )
-            .map_err(|e| DbError::Other(format!("count rows of {name}: {e}")))?;
+            .ok();
         summaries.push(TableSummary {
             name,
             row_count: count,
@@ -74,6 +74,7 @@ pub fn schema(conn: &Connection) -> Result<Vec<TableSchema>, DbError> {
         let columns = match table_columns(conn, &summary.name) {
             Ok(columns) => columns,
             Err(DbError::NotFound(_)) => continue,
+            Err(_) if summary.row_count.is_none() => continue,
             Err(e) => return Err(e),
         };
         schemas.push(TableSchema {
@@ -114,18 +115,66 @@ mod tests {
             vec![
                 TableSummary {
                     name: "alpha".into(),
-                    row_count: 1
+                    row_count: Some(1)
                 },
                 TableSummary {
                     name: "beta".into(),
-                    row_count: 2
+                    row_count: Some(2)
                 },
                 TableSummary {
                     name: "counters".into(),
-                    row_count: 1
+                    row_count: Some(1)
                 },
             ]
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn conn_with_broken_virtual_table(tag: &str) -> (std::path::PathBuf, Connection) {
+        let dir = temp_dir(tag);
+        let conn = Connection::open(dir.join("app.db")).unwrap();
+        conn.execute("CREATE TABLE good (v TEXT)", []).unwrap();
+        conn.execute("INSERT INTO good VALUES ('x')", []).unwrap();
+        conn.execute("CREATE TABLE zlast (v TEXT)", []).unwrap();
+        conn.execute("INSERT INTO zlast VALUES ('x')", []).unwrap();
+        conn.execute("INSERT INTO zlast VALUES ('y')", []).unwrap();
+        conn.execute(
+            "CREATE VIRTUAL TABLE broken USING fts4(x, tokenize=simple)",
+            [],
+        )
+        .unwrap();
+        conn.execute_batch("PRAGMA writable_schema = ON;").unwrap();
+        conn.execute(
+            "UPDATE sqlite_master SET sql = replace(sql, 'tokenize=simple', 'tokenize=icu') WHERE name = 'broken'",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        let conn = Connection::open(dir.join("app.db")).unwrap();
+        (dir, conn)
+    }
+
+    #[test]
+    fn tables_survives_table_whose_row_count_fails() {
+        let (dir, conn) = conn_with_broken_virtual_table("tables-broken");
+        let summaries = tables(&conn).unwrap();
+        let names: Vec<&str> = summaries.iter().map(|s| s.name.as_str()).collect();
+        assert!(names.contains(&"good") && names.contains(&"zlast"), "{names:?}");
+        let good = summaries.iter().find(|s| s.name == "good").unwrap();
+        assert_eq!(good.row_count, Some(1));
+        let broken = summaries.iter().find(|s| s.name == "broken");
+        if let Some(broken) = broken {
+            assert_eq!(broken.row_count, None);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn schema_survives_table_whose_row_count_fails() {
+        let (dir, conn) = conn_with_broken_virtual_table("schema-broken");
+        let schemas = schema(&conn).unwrap();
+        let names: Vec<&str> = schemas.iter().map(|s| s.name.as_str()).collect();
+        assert!(names.contains(&"good") && names.contains(&"zlast"), "{names:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -151,7 +200,7 @@ mod tests {
             vec![
                 TableSchema {
                     name: "events".into(),
-                    row_count: 1,
+                    row_count: Some(1),
                     columns: vec![TableColumn {
                         name: "kind".into(),
                         decl_type: Some("TEXT".into()),
@@ -159,7 +208,7 @@ mod tests {
                 },
                 TableSchema {
                     name: "users".into(),
-                    row_count: 2,
+                    row_count: Some(2),
                     columns: vec![
                         TableColumn {
                             name: "id".into(),

@@ -59,6 +59,16 @@ pub fn release_device(
     serial: &str,
     port: Option<u16>,
 ) {
+    let ports: Vec<u16> = port.into_iter().collect();
+    release_device_ports(runner, dir, serial, &ports);
+}
+
+pub fn release_device_ports(
+    runner: &dyn CommandRunner,
+    dir: Option<&Path>,
+    serial: &str,
+    ports: &[u16],
+) {
     let device = bh_device::AdbDevice::new(runner, serial);
     let saved = dir.and_then(|dir| lookup(dir, serial));
     let owned = saved.is_some() || dir.is_none() || bh_device::is_emulator_serial(serial);
@@ -67,8 +77,10 @@ pub fn release_device(
             let _ = forget(dir, serial);
         }
     }
-    if let Some(port) = port.filter(|_| !bh_device::is_emulator_serial(serial)) {
-        let _ = device.remove_reverse(port);
+    if !bh_device::is_emulator_serial(serial) {
+        for port in ports {
+            let _ = device.remove_reverse(*port);
+        }
     }
 }
 
@@ -142,6 +154,21 @@ mod tests {
         assert_eq!(calls[1], vec!["-s", "R5CT91", "reverse", "--remove", "tcp:8080"]);
         assert_eq!(lookup(&dir, "R5CT91"), None);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn release_removes_every_given_tunnel() {
+        let runner = bh_device::FakeRunner::new();
+        let dir = temp_dir("ports");
+        remember(&dir, "R5CT91", Some("corp:3128".into())).unwrap();
+        for _ in 0..3 {
+            runner.enqueue_ok("");
+        }
+        release_device_ports(&runner, Some(&dir), "R5CT91", &[8080, 8081]);
+        let calls = runner.calls.lock().unwrap();
+        assert_eq!(calls[1], vec!["-s", "R5CT91", "reverse", "--remove", "tcp:8080"]);
+        assert_eq!(calls[2], vec!["-s", "R5CT91", "reverse", "--remove", "tcp:8081"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

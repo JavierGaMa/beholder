@@ -280,6 +280,15 @@ fn normalize_system_image_pkg(parts: [&str; 4]) -> String {
 }
 
 pub fn parse_sdkmanager_images(stdout: &str) -> Vec<SystemImage> {
+    parse_sdkmanager_images_for(stdout, std::env::consts::ARCH)
+}
+
+pub fn parse_sdkmanager_images_for(stdout: &str, arch: &str) -> Vec<SystemImage> {
+    let host_abi = match arch {
+        "aarch64" => "arm64-v8a",
+        "x86_64" => "x86_64",
+        other => other,
+    };
     let mut installed_section = false;
     let mut images: Vec<SystemImage> = Vec::new();
     for line in stdout.lines() {
@@ -301,7 +310,7 @@ pub fn parse_sdkmanager_images(stdout: &str) -> Vec<SystemImage> {
         };
         let tag = parts[2].to_string();
         let abi = parts[3].to_string();
-        if !is_rootable_tag(&tag) || abi != "arm64-v8a" {
+        if !is_rootable_tag(&tag) || abi != host_abi {
             continue;
         }
         let api: u32 = match parts[1]
@@ -582,6 +591,22 @@ pub fn ensure_hw_keyboard(config_path: &Path) -> Result<(), DeviceError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const MIXED_IMAGES: &str = "Installed packages:\n  system-images;android-34;google_apis;x86_64 | 1 | Google APIs\n  system-images;android-34;google_apis;arm64-v8a | 1 | Google APIs\n";
+
+    #[test]
+    fn images_for_x86_64_host_accept_x86_64_only() {
+        let images = parse_sdkmanager_images_for(MIXED_IMAGES, "x86_64");
+        let pkgs: Vec<&str> = images.iter().map(|i| i.pkg.as_str()).collect();
+        assert_eq!(pkgs, vec!["system-images;android-34;google_apis;x86_64"]);
+    }
+
+    #[test]
+    fn images_for_aarch64_host_accept_arm64_only() {
+        let images = parse_sdkmanager_images_for(MIXED_IMAGES, "aarch64");
+        let pkgs: Vec<&str> = images.iter().map(|i| i.pkg.as_str()).collect();
+        assert_eq!(pkgs, vec!["system-images;android-34;google_apis;arm64-v8a"]);
+    }
 
     #[test]
     fn java_env_is_injected_into_spawned_commands() {

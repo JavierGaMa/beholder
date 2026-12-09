@@ -15,6 +15,7 @@ pub enum FixId {
     ClearProxy,
     DisableAirplane,
     ClearPrivateDns,
+    SyncClock,
     Reboot,
 }
 
@@ -74,12 +75,113 @@ fn tunnel_check(
     }
 }
 
+pub const CLOCK_TOLERANCE_SECS: i64 = 60;
+
+pub fn host_now_millis() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+pub fn device_epoch(runner: &dyn CommandRunner, serial: &str) -> Option<i64> {
+    let out = sh(runner, serial, "date +%s");
+    if !out.success {
+        return None;
+    }
+    out.stdout.trim().parse().ok()
+}
+
+pub fn clock_skew_secs(runner: &dyn CommandRunner, serial: &str, host_epoch_secs: i64) -> Option<i64> {
+    device_epoch(runner, serial).map(|device| device - host_epoch_secs)
+}
+
+pub fn describe_clock_skew(skew_secs: i64) -> String {
+    let direction = if skew_secs < 0 { "behind" } else { "ahead of" };
+    let abs = skew_secs.unsigned_abs();
+    let (hours, minutes) = (abs / 3600, abs % 3600 / 60);
+    let span = match (hours, minutes) {
+        (0, 0) => format!("{abs} s"),
+        (0, m) => format!("{m} min"),
+        (h, 0) => format!("{h} h"),
+        (h, m) => format!("{h} h {m} min"),
+    };
+    format!("{span} {direction} this computer")
+}
+
+fn clock_check(runner: &dyn CommandRunner, serial: &str, host_epoch_secs: i64) -> DoctorCheck {
+    let (status, detail, fix) = match clock_skew_secs(runner, serial, host_epoch_secs) {
+        None => (
+            CheckStatus::Warn,
+            "Cannot read the device clock".to_string(),
+            None,
+        ),
+        Some(skew) if skew.abs() <= CLOCK_TOLERANCE_SECS => (
+            CheckStatus::Ok,
+            "Device clock matches this computer".to_string(),
+            None,
+        ),
+        Some(skew) => (
+            CheckStatus::Fail,
+            format!(
+                "Device clock is {}; HTTPS certificates will be rejected",
+                describe_clock_skew(skew)
+            ),
+            Some(FixId::SyncClock),
+        ),
+    };
+    DoctorCheck {
+        id: "clock".into(),
+        title: "Device clock".into(),
+        status,
+        detail,
+        fix,
+    }
+}
+
+pub fn sync_clock(
+    runner: &dyn CommandRunner,
+    serial: &str,
+    host_millis: i64,
+) -> Result<(), DeviceError> {
+    let alarm = format!("cmd alarm set-time {host_millis}");
+    for cmd in ["settings put global auto_time 1", alarm.as_str()] {
+        let out = runner.run(&["-s", serial, "shell", cmd])?;
+        if !out.success {
+            return Err(DeviceError::Other(format!(
+                "clock sync failed ({cmd}): {} {}",
+                out.stdout.trim(),
+                out.stderr.trim()
+            )));
+        }
+    }
+    Ok(())
+}
+
 pub fn run_checks(
     runner: &dyn CommandRunner,
     serial: &str,
     ca_installed: Option<bool>,
     port_alive: &dyn Fn(u16) -> bool,
     active_proxy_port: Option<u16>,
+) -> Vec<DoctorCheck> {
+    run_checks_at(
+        runner,
+        serial,
+        ca_installed,
+        port_alive,
+        active_proxy_port,
+        host_now_millis() / 1000,
+    )
+}
+
+pub fn run_checks_at(
+    runner: &dyn CommandRunner,
+    serial: &str,
+    ca_installed: Option<bool>,
+    port_alive: &dyn Fn(u16) -> bool,
+    active_proxy_port: Option<u16>,
+    host_epoch_secs: i64,
 ) -> Vec<DoctorCheck> {
     let mut checks = Vec::new();
     let is_emulator = crate::is_emulator_serial(serial);
@@ -311,6 +413,8 @@ pub fn run_checks(
         });
     }
 
+    checks.push(clock_check(runner, serial, host_epoch_secs));
+
     checks
 }
 
@@ -326,6 +430,7 @@ pub fn apply_basic_fix(
         }
         FixId::DisableAirplane => "cmd connectivity airplane-mode disable",
         FixId::ClearPrivateDns => "settings put global private_dns_mode off",
+        FixId::SyncClock => return sync_clock(runner, serial, host_now_millis()),
         FixId::Reboot => "reboot",
     };
     let out = runner.run(&["-s", serial, "shell", cmd])?;

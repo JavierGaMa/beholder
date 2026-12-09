@@ -1,3 +1,4 @@
+import { useCallback } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { invoke } from "../lib/tauri";
 import type { AvdInfo, SystemImage } from "../store/types";
@@ -30,10 +31,13 @@ export function useProfilesQuery() {
 
 export function useInvalidateEmulators() {
   const queryClient = useQueryClient();
-  return () =>
-    Promise.all([
-      queryClient.invalidateQueries({ queryKey: ["avds"] }),
-      queryClient.invalidateQueries({ queryKey: ["images"] }),
-      queryClient.invalidateQueries({ queryKey: ["profiles"] }),
-    ]);
+  return useCallback(
+    () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["avds"] }),
+        queryClient.invalidateQueries({ queryKey: ["images"] }),
+        queryClient.invalidateQueries({ queryKey: ["profiles"] }),
+      ]),
+    [queryClient],
+  );
 }
