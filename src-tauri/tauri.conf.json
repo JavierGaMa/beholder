@@ -14,10 +14,11 @@
     "windows": [
       {
         "title": "Beholder",
-        "width": 800,
-        "height": 600,
-        "minWidth": 640,
-        "minHeight": 480,
+        "width": 1360,
+        "height": 860,
+        "minWidth": 900,
+        "minHeight": 600,
+        "center": true,
         "titleBarStyle": "Overlay",
         "transparent": true
       }
