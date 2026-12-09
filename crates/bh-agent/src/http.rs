@@ -674,6 +674,7 @@ mod tests {
     async fn screenmap_route_maps_the_captured_signals() {
         let store = std::sync::Arc::new(AgentStore::new(AgentLimits::default()));
         store.set_focus_app(Some("com.focus.app".into()));
+        store.screenmap_begin("emulator-5554", None);
         let body = r#"{"events":[{"event_type":"screen_viewed","event_properties":{"title":"HOME"},"time":1}]}"#;
         let request = |path: &str, host: &str, at: f64, body: Option<&str>| HttpRequest {
             method: "GET".into(),

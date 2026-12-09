@@ -344,7 +344,7 @@ const PROXY_TLS_BYPASS_DOC: &str = "# tls_bypass_hosts = CONNECT tunnels to thes
 
 const ROUTES_DOC: &str = "# files = absolute paths of route files that redirect matching requests to\n# local services; every route starts disabled and is toggled in the Routes view\n";
 
-const SCREENMAP_DOC: &str = "# screen map built from captured traffic; app names the saved map (empty = the\n# focused app), hosts limits the mapped calls (empty = every host), project is\n# an optional absolute React Native project folder read for declared screens;\n# the remaining keys say which request reports screen views and how to read it\n";
+const SCREENMAP_DOC: &str = "# screen map built from captured traffic; app names the saved map (empty = the\n# focused app), hosts limits the mapped calls (empty = every host), project is\n# an optional absolute React Native project folder read for declared screens;\n# taps = false stops the tap recorder that reads touches and UI snapshots over adb;\n# the remaining keys say which request reports screen views and how to read it\n";
 
 const WINDOW_OVERRIDE_DOC: &str = "# keys are optional per-field overrides; unset fields follow the theme's\n# curated look, so delete the section to return to it\n# sidebar_opacity = 86      # 0-100, 100 = solid\n# main_pane_glass = false   # also glaze the request panes\n# blur_radius = 30          # 0-64, desktop blur behind the glaze\n";
 
@@ -1263,6 +1263,17 @@ mod tests {
     }
 
     #[test]
+    fn screenmap_taps_default_on_and_can_be_turned_off() {
+        let dir = scratch("screenmap-taps");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(config_path(&dir), "theme = \"carbon\"\n").unwrap();
+        assert!(load(&dir).unwrap().screenmap.taps);
+        std::fs::write(config_path(&dir), "[screenmap]\ntaps = false\n").unwrap();
+        assert!(!load(&dir).unwrap().screenmap.taps);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn screenmap_is_documented_in_a_new_config_file() {
         let dir = scratch("screenmap-template");
         let config = UiConfig::default();
@@ -1270,6 +1281,7 @@ mod tests {
         let raw = std::fs::read_to_string(config_path(&dir)).unwrap();
         assert!(raw.contains("[screenmap]\n# screen map"), "{raw}");
         assert!(raw.contains("signal_host = \"api2.amplitude.com\""));
+        assert!(raw.contains("taps = true"), "{raw}");
         assert_eq!(load(&dir).unwrap(), config);
         std::fs::remove_dir_all(&dir).ok();
     }

@@ -53,6 +53,7 @@ pub struct AppState {
     pub tunnel_task: AsyncMutex<Option<crate::metro::MetroTaskHandle>>,
     pub companion: AsyncMutex<bool>,
     pub guardian: AsyncMutex<Option<GuardianHandle>>,
+    pub taps: AsyncMutex<Option<crate::taps::TapTask>>,
     pub capture_lock: AsyncMutex<()>,
     pub routes: bh_proxy::SharedRoutes,
     pub host_rules: bh_proxy::SharedHostRules,
@@ -71,11 +72,19 @@ impl AppState {
             tunnel_task: AsyncMutex::new(None),
             companion: AsyncMutex::new(false),
             guardian: AsyncMutex::new(None),
+            taps: AsyncMutex::new(None),
             capture_lock: AsyncMutex::new(()),
             routes: bh_proxy::SharedRoutes::default(),
             host_rules: bh_proxy::SharedHostRules::default(),
             host_stats: Arc::new(bh_proxy::HostStats::default()),
             route_catalog: AsyncMutex::new(None),
+        }
+    }
+
+    pub async fn stop_taps(&self) {
+        let task = self.taps.lock().await.take();
+        if let Some(task) = task {
+            let _ = tokio::task::spawn_blocking(move || task.stop()).await;
         }
     }
 

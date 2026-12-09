@@ -84,6 +84,10 @@ async fn start_capture(
     .await
     .map_err(|e| e.to_string())?;
 
+    state.stop_taps().await;
+    if let Some(agent) = app.try_state::<crate::state::AgentState>() {
+        agent.store.screenmap_end();
+    }
     let mut previous_port = None;
     if let Some(existing) = state.proxy.lock().await.take() {
         previous_port = Some(existing.port);
@@ -119,6 +123,7 @@ async fn start_capture(
         prev.stop().await;
     }
 
+    let tap_package = package.clone();
     let proxy_runner = runner.clone();
     let proxy_serial = serial.to_string();
     let metro_port = metro.port;
@@ -151,7 +156,9 @@ async fn start_capture(
         Err(e) => {
             handle.stop().await;
             *state.active_serial.lock().await = None;
+            state.stop_taps().await;
             if let Some(agent) = app.try_state::<crate::state::AgentState>() {
+                agent.store.screenmap_end();
                 agent.store.set_capture(false);
             }
             return Err(e);
@@ -172,6 +179,17 @@ async fn start_capture(
     if let Some(agent) = app.try_state::<crate::state::AgentState>() {
         agent.store.set_target(Some(serial.to_string()), avd);
         agent.store.set_capture(true);
+        agent.store.screenmap_begin(serial, tap_package.clone());
+        let taps = bh_config::load(&dir).map(|c| c.screenmap.taps).unwrap_or(true);
+        if taps {
+            let store = agent.store.clone();
+            let serial = serial.to_string();
+            let task = tokio::task::spawn_blocking(move || crate::taps::TapTask::spawn(store, serial))
+                .await
+                .ok()
+                .flatten();
+            *state.taps.lock().await = task;
+        }
     }
     state.proxy.lock().await.replace(handle);
     *state.metro_task.lock().await = Some(metro_task);
@@ -188,6 +206,10 @@ pub async fn capture_stop(
 }
 
 async fn stop_capture(state: &AppState, app: &tauri::AppHandle) -> Result<(), String> {
+    state.stop_taps().await;
+    if let Some(agent) = app.try_state::<crate::state::AgentState>() {
+        agent.store.screenmap_end();
+    }
     state.stop_guardian().await;
     if let Some(metro_task) = state.metro_task.lock().await.take() {
         metro_task.stop().await;
