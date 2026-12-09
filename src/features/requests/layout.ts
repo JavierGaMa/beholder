@@ -16,13 +16,11 @@ export function maxDetailWidth(containerWidth: number, listMin = LIST_MIN_WIDTH)
 }
 
 export interface RequestDetailLayout {
-  collapsed: boolean;
   listCollapsed: boolean;
   width: number;
 }
 
 export const DEFAULT_REQUEST_DETAIL_LAYOUT: RequestDetailLayout = {
-  collapsed: false,
   listCollapsed: false,
   width: DEFAULT_DETAIL_WIDTH,
 };
@@ -38,7 +36,6 @@ export function parseRequestDetailLayout(raw: string | null): Partial<RequestDet
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return null;
   const source = parsed as Record<string, unknown>;
   const result: Partial<RequestDetailLayout> = {};
-  if (typeof source.collapsed === "boolean") result.collapsed = source.collapsed;
   if (typeof source.listCollapsed === "boolean") result.listCollapsed = source.listCollapsed;
   if (typeof source.width === "number" && Number.isFinite(source.width)) result.width = source.width;
   return result;

@@ -65,7 +65,7 @@ describe("maxDetailWidth", () => {
 
 describe("parseRequestDetailLayout and serializeRequestDetailLayout", () => {
   it("round-trips a full non-default layout", () => {
-    const layout = { collapsed: true, listCollapsed: true, width: 560 };
+    const layout = { listCollapsed: true, width: 560 };
     expect(parseRequestDetailLayout(serializeRequestDetailLayout(layout))).toEqual(layout);
   });
 
@@ -87,25 +87,20 @@ describe("parseRequestDetailLayout and serializeRequestDetailLayout", () => {
   });
 
   it("drops type-invalid fields and keeps valid ones", () => {
-    expect(parseRequestDetailLayout('{"collapsed": true, "width": "440"}')).toEqual({ collapsed: true });
-    expect(parseRequestDetailLayout('{"collapsed": "yes", "width": 500}')).toEqual({ width: 500 });
-    expect(parseRequestDetailLayout('{"collapsed": true, "width": 1e999}')).toEqual({ collapsed: true });
-    expect(parseRequestDetailLayout('{"listCollapsed": "yes"}')).toEqual({});
+    expect(parseRequestDetailLayout('{"listCollapsed": true, "width": "440"}')).toEqual({ listCollapsed: true });
+    expect(parseRequestDetailLayout('{"listCollapsed": "yes", "width": 500}')).toEqual({ width: 500 });
+    expect(parseRequestDetailLayout('{"listCollapsed": true, "width": 1e999}')).toEqual({ listCollapsed: true });
   });
 
-  it("parses listCollapsed independently of detail collapsed", () => {
-    expect(parseRequestDetailLayout('{"listCollapsed": true}')).toEqual({ listCollapsed: true });
-    expect(parseRequestDetailLayout('{"collapsed": false, "listCollapsed": true}')).toEqual({
-      collapsed: false,
-      listCollapsed: true,
-    });
+  it("ignores the retired detail collapsed flag", () => {
+    expect(parseRequestDetailLayout('{"collapsed": true, "listCollapsed": true}')).toEqual({ listCollapsed: true });
   });
 });
 
 describe("loadRequestDetailLayout and saveRequestDetailLayout", () => {
   it("round-trips every field including non-default values", () => {
     stubStorage();
-    const layout = { collapsed: true, listCollapsed: true, width: 560 };
+    const layout = { listCollapsed: true, width: 560 };
     saveRequestDetailLayout(layout);
     expect(loadRequestDetailLayout()).toEqual(layout);
     saveRequestDetailLayout(DEFAULT_REQUEST_DETAIL_LAYOUT);

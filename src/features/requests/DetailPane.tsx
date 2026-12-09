@@ -1,12 +1,12 @@
 import { useMemo, useState } from "react";
 import clsx from "clsx";
-import { Check, ChevronDown, ChevronRight, ClipboardCopy, ClipboardList, Terminal, TextQuote, Type, X } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, ClipboardCopy, ClipboardList, FileJson, Link2, Terminal, TextQuote, Type, X } from "lucide-react";
 import type { Header, HttpExchange } from "../../store/types";
 import { invoke } from "../../lib/tauri";
 import { formatBytes, formatMs, formatTime } from "../../lib/format";
 import { loadSlowMs } from "../../lib/prefs";
-import { EmptyState, IconButton } from "../../components/ui/primitives";
-import { Button, type ButtonIcon } from "../../components/ui/Button";
+import { IconButton } from "../../components/ui/primitives";
+import { Button } from "../../components/ui/Button";
 import { Menu } from "../../components/ui/Menu";
 import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { BodyView } from "./BodyView";
@@ -22,35 +22,42 @@ const TABS: { id: Tab; label: string }[] = [
   { id: "timing", label: "Timing" },
 ];
 
-function CopyButton({
-  label,
-  title,
-  icon: Icon,
-  onCopy,
-}: {
-  label?: string;
-  title: string;
-  icon: ButtonIcon;
-  onCopy: () => Promise<string> | string;
-}) {
+function CopyMenu({ ex }: { ex: HttpExchange }) {
   const [copied, setCopied] = useState(false);
+
+  async function copy(text: string | Promise<string>) {
+    await navigator.clipboard.writeText(await text);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1300);
+  }
+
+  const requestBody = ex.request.body?.text;
+  const responseBody = ex.response?.body?.text;
+
   return (
-    <Button
-      variant="ghost"
-      size={label ? "sm" : "icon"}
-      title={title}
-      aria-label={title}
-      icon={copied ? Check : Icon}
-      onClick={async () => {
-        const text = await onCopy();
-        await navigator.clipboard.writeText(text);
-        setCopied(true);
-        setTimeout(() => setCopied(false), 1300);
-      }}
-      className={clsx(label && "ring-1 ring-inset ring-line", copied && "text-ok! hover:text-ok!")}
-    >
-      {label}
-    </Button>
+    <Menu
+      items={[
+        { key: "curl", label: "Copy as cURL", icon: Terminal, onSelect: () => void copy(invoke<string>("format_curl", { exchange: ex })) },
+        { key: "url", label: "Copy URL", icon: Link2, onSelect: () => void copy(ex.request.url) },
+        { key: "response", label: "Copy response body", icon: FileJson, disabled: !responseBody, onSelect: () => void copy(responseBody ?? "") },
+        { key: "request", label: "Copy request body", icon: TextQuote, disabled: !requestBody, onSelect: () => void copy(requestBody ?? "") },
+      ]}
+      onClose={() => {}}
+      trigger={(t) => (
+        <Button
+          ref={t.ref}
+          size="sm"
+          icon={copied ? Check : ClipboardCopy}
+          onClick={t.onClick}
+          aria-haspopup={t["aria-haspopup"]}
+          aria-expanded={t["aria-expanded"]}
+          className={clsx("shrink-0 whitespace-nowrap", copied && "text-ok! hover:text-ok!")}
+        >
+          {copied ? "Copied" : "Copy"}
+          <ChevronDown size={12} />
+        </Button>
+      )}
+    />
   );
 }
 
@@ -153,10 +160,6 @@ function Fact({ label, value }: { label: string; value: string }) {
 
 const PHASE_OPACITY = ["opacity-100", "opacity-60", "opacity-35"];
 
-export function DetailEmpty() {
-  return <EmptyState title="No request selected" hint="Select a request to inspect it" />;
-}
-
 export function DetailPane({ ex, onClose }: { ex: HttpExchange; onClose: () => void }) {
   const [tab, setTab] = useState<Tab>("headers");
 
@@ -176,10 +179,6 @@ export function DetailPane({ ex, onClose }: { ex: HttpExchange; onClose: () => v
     return rows;
   }, [ex]);
 
-  async function curlFor() {
-    return invoke<string>("format_curl", { exchange: ex });
-  }
-
   const slowMs = loadSlowMs();
   const t = ex.timing;
   const size = ex.response?.body?.size ?? ex.request.body?.size ?? null;
@@ -194,12 +193,7 @@ export function DetailPane({ ex, onClose }: { ex: HttpExchange; onClose: () => v
           <span className="shrink-0 font-mono text-muted">{ex.request.method}</span>
           <span className="min-w-0 truncate font-mono text-[11px] text-muted/70">{ex.protocol}</span>
           <span className="flex-1" />
-          <CopyButton label="Copy as cURL" title="Copy as cURL" icon={Terminal} onCopy={curlFor} />
-          <CopyButton
-            title="Copy body"
-            icon={ClipboardCopy}
-            onCopy={() => ex.response?.body?.text ?? ex.request.body?.text ?? ""}
-          />
+          <CopyMenu ex={ex} />
           <IconButton title="Close" onClick={onClose}>
             <X size={14} />
           </IconButton>

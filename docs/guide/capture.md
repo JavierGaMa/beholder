@@ -31,9 +31,10 @@ Toggle **follow** to keep the list pinned to the newest request. Scrolling up pa
 
 ## Filtering
 
-- **Search box** — matches host, path, or URL; enable `content` to also search request and response bodies
-- **Domain chips** — click to include a single domain, ⌥click to exclude it (kill analytics noise)
-- **Quick toggles** — `failures` (4xx/5xx/errors) and `slow` (over your threshold)
+- **Search box** — matches host, path, or URL; enable **Search in bodies** to also search request and response bodies
+- **Quick filter** — All, Errors (4xx/5xx/errors) or Slow (over your threshold)
+- **Filters panel** — status, method, local routes, and a domain list: click a domain to show only it, again to hide it, once more to reset
+- **Active filters** — every applied filter appears below the search box; click one to remove it, or **Clear all**
 - Filters persist between sessions
 
 ## Keyboard shortcuts
@@ -54,7 +55,7 @@ Click a request to open it. Tabs:
 
 - **Headers** — collapsible request/response sections; click a name to copy the key, a value to copy the value, or use the per-row menu for `name: value`
 - **Cookies** — parsed from `cookie` and `set-cookie` headers
-- **Body** — JSON bodies render as a collapsible tree; click any key to copy its JSON path (`user.addresses[0].city`). Use the header buttons to copy as cURL or copy the body
+- **Body** — JSON bodies render as a collapsible tree; click any key to copy its JSON path (`user.addresses[0].city`). The **Copy** menu in the header copies the request as cURL, its URL, or either body
 - **Timing** — TTFB, download, and total with slow highlighting
 
 ## WebSockets
