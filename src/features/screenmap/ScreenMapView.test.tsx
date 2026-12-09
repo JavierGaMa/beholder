@@ -1,79 +1,171 @@
 import { describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { ScreenMap } from "./types";
-import { ScreenDetails, ScreenMapView } from "./ScreenMapView";
+import type { ScreenMapStatus } from "./types";
+import { AppMap } from "./ScreenMapView";
+import { ScreenDetails } from "./ScreenDetails";
 import { screenmapQueryKey, screenshotQueryKey } from "../../queries/screenmap";
 import { defaultFileName, saveScreenMap } from "./save";
+import { map, SESSION_START, status } from "./fixtures";
 
-const map: ScreenMap = {
-  version: 1,
-  app: "com.test.app",
-  generatedAt: 1,
-  screens: [
-    {
-      name: "HOME",
-      navigator: "AppNavigator",
-      visits: 2,
-      calls: [{ method: "GET", path: "/v1/route/{id}", statuses: [200, 500], count: 3 }],
-    },
-    { name: "SETTINGS", navigator: null, visits: 0, calls: [] },
-  ],
-  transitions: [{ from: "HOME", to: "SETTINGS", count: 0, declared: true }],
-};
-
-function render(data: ScreenMap, projectError: string | null = null, shots: Record<string, string> = {}): string {
+function render(data: ScreenMapStatus, shots: Record<string, string> = {}): string {
   const client = new QueryClient();
-  client.setQueryData(screenmapQueryKey, { map: data, projectError });
-  for (const screen of data.screens) {
-    if (shots[screen.name]) client.setQueryData(screenshotQueryKey(data.app, screen.name, screen.visits), shots[screen.name]);
+  client.setQueryData(screenmapQueryKey(data.map.app), data);
+  for (const screen of data.map.screens) {
+    if (shots[screen.name]) client.setQueryData(screenshotQueryKey(data.map.app, screen.name, screen.lastSeen), shots[screen.name]);
   }
   return renderToStaticMarkup(
     <QueryClientProvider client={client}>
-      <ScreenMapView />
+      <AppMap app={data.map.app} onBack={() => {}} />
     </QueryClientProvider>,
   );
 }
 
-describe("ScreenMapView", () => {
+function details(screenName: string, steps: string[] | undefined, shot?: string): string {
+  const client = new QueryClient();
+  const screen = map.screens.find((s) => s.name === screenName)!;
+  if (shot) client.setQueryData(screenshotQueryKey(map.app, screen.name, screen.lastSeen), shot);
+  return renderToStaticMarkup(
+    <QueryClientProvider client={client}>
+      <ScreenDetails map={map} screen={screen} steps={steps} now={1_000_000} onClose={() => {}} />
+    </QueryClientProvider>,
+  );
+}
+
+describe("AppMap", () => {
+  it("shows plain counts without totals or percentages", () => {
+    const html = render(status);
+    expect(html).toContain("2 screens · 1 transition · 2 elements tapped");
+    expect(html.replace(/<[^>]*>/g, " ")).not.toMatch(/ of \d|%|progress/i);
+    expect(html).toContain("Screen map");
+    expect(html).toContain("Back to apps");
+    expect(html).toContain("com.test.app");
+  });
+
+  it("offers the three filters", () => {
+    const html = render(status);
+    expect(html).toContain("All");
+    expect(html).toContain("Not visited");
+    expect(html).toContain("New this session");
+    expect(html).toMatch(/role="radio"[^>]*aria-checked="true"[^>]*>All</);
+  });
+
+  it("offers reset and export", () => {
+    const html = render(status);
+    expect(html).toContain("Reset map");
+    expect(html).toContain("Export for agent");
+  });
+
+  it("draws the nodes with their meta line and marks the unvisited ones", () => {
+    const html = render(status);
+    expect(html).toContain('aria-label="HOME, 2 visits"');
+    expect(html).toContain('aria-label="SETTINGS, not visited"');
+    expect(html).toContain("2 visits · 2 tapped");
+    expect(html).toContain("declared in source");
+    expect(html).toMatch(/aria-label="SETTINGS, not visited"[^>]*border-dashed/);
+    expect(html).not.toMatch(/aria-label="HOME, 2 visits"[^>]*border-dashed/);
+  });
+
   it("shows the screenshot of each screen that has one", () => {
-    const html = render(map, null, { HOME: "data:image/png;base64,AAAA" });
+    const html = render(status, { HOME: "data:image/png;base64,AAAA" });
     expect(html).toMatch(/aria-label="HOME, 2 visits"[\s\S]*?<img src="data:image\/png;base64,AAAA"/);
     expect(html.match(/<img /g)).toHaveLength(1);
   });
 
-  it("draws the screens and marks the unvisited ones", () => {
-    const html = render(map);
-    expect(html).toContain('aria-label="HOME, 2 visits"');
-    expect(html).toContain('aria-label="SETTINGS, not visited"');
-    expect(html).toMatch(/aria-label="SETTINGS, not visited"[^>]*border-dashed/);
-    expect(html).not.toMatch(/aria-label="HOME, 2 visits"[^>]*border-dashed/);
-    expect(html).toContain("2 screens");
-    expect(html).toContain("1 not visited");
-    expect(html).toContain("Save map");
-    expect(html).toContain("Select a screen to see its calls");
+  it("marks screens new this session only while live", () => {
+    const live = render({ ...status, live: true, sessionStartedAt: SESSION_START });
+    expect(live).toContain("Recording taps");
+    expect(live.match(/>New</g)).toHaveLength(1);
+    expect(live).toMatch(/aria-label="DETAIL, 1 visit"[\s\S]*?>New</);
+    const idle = render({ ...status, live: false, sessionStartedAt: SESSION_START });
+    expect(idle).not.toContain("Recording taps");
+    expect(idle).not.toContain(">New<");
   });
 
-  it("explains how to fill an empty map and disables saving", () => {
-    const html = render({ ...map, screens: [], transitions: [] });
+  it("draws one label per edge", () => {
+    const html = render(status);
+    expect(html).toContain(">btn_next<");
+    expect(html).toContain(">not seen<");
+  });
+
+  it("animates seen edges and keeps unseen ones still", () => {
+    const html = render(status);
+    expect(html.match(/class="screen-flow"/g)).toHaveLength(1);
+    expect(html).toContain('stroke-dasharray="2 7"');
+    expect(html).toContain('stroke-dasharray="2 12"');
+  });
+
+  it("opens the detail panel only when a screen is selected", () => {
+    expect(render(status)).not.toContain('aria-label="Screen details"');
+  });
+
+  it("explains how to fill an empty map and disables exporting", () => {
+    const html = render({ ...status, map: { ...map, screens: [], transitions: [] } });
     expect(html).toContain("No screens yet");
-    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>(?:(?!<\/button>).)*Save map/);
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>(?:(?!<\/button>).)*Export for agent/);
   });
 
-  it("shows why the project folder could not be read", () => {
-    expect(render(map, "project must be an absolute folder path: x")).toContain(
-      "project must be an absolute folder path: x",
-    );
+  it("shows why the project folder could not be read and the tap recorder error", () => {
+    const html = render({ ...status, projectError: "project must be an absolute folder path: x", tapError: "adb: device offline" });
+    expect(html).toContain("project must be an absolute folder path: x");
+    expect(html).toContain("adb: device offline");
+    const clean = render(status);
+    expect(clean).not.toContain("adb: device offline");
+  });
+});
+
+describe("ScreenDetails", () => {
+  it("lists what was tapped, where it led and how often", () => {
+    const html = details("HOME", ["launch com.test.app"]);
+    expect(html).toContain("Tapped here");
+    expect(html).toContain("btn_next");
+    expect(html).toContain("→ DETAIL");
+    expect(html).toContain("×3");
+    expect(html).toContain("btn_help");
+    expect(html).toContain("×1");
   });
 
-  it("lists the calls of a screen", () => {
-    const html = renderToStaticMarkup(<ScreenDetails screen={map.screens[0]} />);
-    for (const text of ["HOME", "AppNavigator", "GET", "/v1/route/{id}", "200, 500", "3"]) {
-      expect(html).toContain(text);
-    }
-    expect(renderToStaticMarkup(<ScreenDetails screen={map.screens[1]} />)).toContain(
-      "No calls captured on this screen",
-    );
+  it("lists elements not tapped yet", () => {
+    const html = details("HOME", undefined);
+    expect(html).toMatch(/Not tapped yet[\s\S]*btn_settings/);
+    expect(html.match(/text-warn/g)).toHaveLength(1);
+    expect(details("DETAIL", undefined)).toContain("Every known element was tapped");
+  });
+
+  it("shows the steps to reach the screen in order", () => {
+    const html = details("DETAIL", ["launch com.test.app", "tap btn_next"]);
+    expect(html).toMatch(/launch com\.test\.app[\s\S]*tap btn_next/);
+    expect(html).toContain("Copy");
+    expect(html).not.toContain("No recorded path to this screen");
+  });
+
+  it("says when there is no recorded path", () => {
+    const html = details("SETTINGS", undefined);
+    expect(html).toContain("No recorded path to this screen");
+    expect(html).not.toContain("Copy");
+    expect(details("SETTINGS", [])).toContain("No recorded path to this screen");
+  });
+
+  it("outlines tapped elements on the uncropped screenshot", () => {
+    const html = details("HOME", undefined, "data:image/png;base64,AAAA");
+    expect(html).toContain('src="data:image/png;base64,AAAA"');
+    expect(html).toContain('class="block h-auto w-full"');
+    expect(html.match(/data-tapped=/g)).toHaveLength(1);
+    expect(html).toContain('data-tapped="btn_next"');
+    expect(html).toContain("left:10%");
+    expect(html).toContain("width:50%");
+  });
+
+  it("has a close button and the visit stats", () => {
+    const html = details("HOME", undefined);
+    expect(html).toContain('aria-label="Close details"');
+    expect(html).toContain("Elements tapped");
+    expect(html).toContain("Visits");
+    expect(html).toContain("Last seen");
+  });
+
+  it("does not offer a requests button", () => {
+    expect(details("HOME", undefined)).not.toMatch(/Open \d+ requests/);
   });
 });
 
@@ -91,11 +183,11 @@ describe("saveScreenMap", () => {
     expect(defaultFileName("")).toBe("app.screenmap.json");
   });
 
-  it("writes to the chosen destination and reports the saved path", async () => {
+  it("writes the chosen destination for the app and reports the saved path", async () => {
     const d = deps("/tmp/a.json", Promise.resolve("/tmp/a.screenmap.json"));
     await saveScreenMap("com.test.app", d);
     expect(d.pick).toHaveBeenCalledWith("com.test.app.screenmap.json");
-    expect(d.write).toHaveBeenCalledWith("/tmp/a.json");
+    expect(d.write).toHaveBeenCalledWith("/tmp/a.json", "com.test.app");
     expect(d.notify).toHaveBeenCalledWith("Saved /tmp/a.screenmap.json");
   });
 

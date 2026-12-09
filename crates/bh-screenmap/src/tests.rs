@@ -1,50 +1,59 @@
 use super::*;
-use bh_core::types::{BodyCapture, HttpExchange, HttpRequest, HttpResponse, Timing};
+use bh_core::types::{BodyCapture, HttpRequest};
 use serde_json::json;
 
-fn exchange(method: &str, host: &str, path: &str, at: f64, body: Option<&str>, status: Option<u16>) -> HttpExchange {
-    HttpExchange {
-        id: at as u64,
-        request: HttpRequest {
-            method: method.into(),
-            url: format!("https://{host}{path}"),
-            host: host.into(),
-            path: path.into(),
-            headers: vec![],
-            body: body.map(|b| BodyCapture::from_bytes(b.as_bytes(), None, 1 << 20)),
-            started_at: at,
-            routed: None,
-        },
-        response: status.map(|status| HttpResponse { status, headers: vec![], body: None, ended_at: at + 1.0 }),
-        error: None,
-        timing: Timing::default(),
-        protocol: String::new(),
+fn signal_request(host: &str, path: &str, body: Option<&str>) -> HttpRequest {
+    HttpRequest {
+        method: "POST".into(),
+        url: format!("https://{host}{path}"),
+        host: host.into(),
+        path: path.into(),
+        headers: vec![],
+        body: body.map(|b| BodyCapture::from_bytes(b.as_bytes(), None, 1 << 20)),
+        started_at: 1.0,
+        routed: None,
     }
 }
 
-fn get(path: &str, at: f64) -> HttpExchange {
-    exchange("GET", "api.test", path, at, None, Some(200))
-}
-
-fn signal(at: f64, events: &[(&str, f64)]) -> HttpExchange {
+fn signal(events: &[(&str, f64)]) -> HttpRequest {
     let events: Vec<_> = events
         .iter()
         .map(|(title, time)| json!({"event_type": "screen_viewed", "event_properties": {"title": title}, "time": *time as u64}))
         .collect();
     let body = json!({ "api_key": "secret-key", "events": events }).to_string();
-    exchange("POST", "api2.amplitude.com", "/2/httpapi", at, Some(&body), Some(200))
+    signal_request("api2.amplitude.com", "/2/httpapi", Some(&body))
 }
 
-fn map(exchanges: &[HttpExchange]) -> ScreenMap {
-    build(exchanges, &Options { app: "com.test.app".into(), ..Options::default() }, 1000)
+fn screen_at(time: f64, name: &str) -> Event {
+    Event::Screen { time, name: name.into() }
+}
+
+fn seen(id: &str, kind: Kind) -> Seen {
+    Seen { id: id.into(), kind, bounds: [0.1, 0.2, 0.3, 0.4] }
+}
+
+fn tap_at(time: f64, id: &str) -> Event {
+    Event::Tap { time, element: seen(id, Kind::TestId) }
+}
+
+fn info(id: u64) -> SessionInfo {
+    SessionInfo { id, ended_at: id + 1000, device: "emulator-5554".into() }
+}
+
+fn run(events: &[Event]) -> ScreenMap {
+    observe(events, "com.test.app", &info(5000))
 }
 
 fn screen<'a>(map: &'a ScreenMap, name: &str) -> &'a Screen {
     map.screens.iter().find(|s| s.name == name).unwrap_or_else(|| panic!("no screen {name}"))
 }
 
-fn paths(screen: &Screen) -> Vec<&str> {
-    screen.calls.iter().map(|c| c.path.as_str()).collect()
+fn transition<'a>(map: &'a ScreenMap, from: &str, to: &str) -> Option<&'a Transition> {
+    map.transitions.iter().find(|t| t.from == from && t.to == to)
+}
+
+fn taps(map: &ScreenMap, name: &str, id: &str) -> u64 {
+    screen(map, name).elements.iter().find(|e| e.id == id).map_or(0, |e| e.taps)
 }
 
 fn names(map: &ScreenMap) -> Vec<&str> {
@@ -64,6 +73,16 @@ fn default_signal_rule_targets_amplitude_screen_views() {
 }
 
 #[test]
+fn options_default_to_recording_taps() {
+    assert!(Options::default().taps);
+    let parsed: Options = serde_json::from_str(r#"{"hosts":["a.test"]}"#).unwrap();
+    assert!(parsed.taps);
+    assert_eq!(parsed.hosts, ["a.test"]);
+    let off: Options = serde_json::from_str(r#"{"taps":false}"#).unwrap();
+    assert!(!off.taps);
+}
+
+#[test]
 fn custom_rule_reads_dotted_fields_and_trims_names() {
     let rule = SignalRule {
         signal_host: "track.test".into(),
@@ -80,181 +99,392 @@ fn custom_rule_reads_dotted_fields_and_trims_names() {
         {"meta": {"kind": "view", "at": 11}, "screen": "   "}
     ]}})
     .to_string();
-    let exchanges = [
-        exchange("POST", "track.test", "/v1/track", 500.0, Some(&body), Some(200)),
-        get("/a", 20.0),
-    ];
-    let built = build(&exchanges, &Options { rule, ..Options::default() }, 1);
-    assert_eq!(names(&built), ["HOME"]);
-    assert_eq!(paths(screen(&built, "HOME")), ["/a"]);
+    let request = signal_request("track.test", "/v1/track", Some(&body));
+    assert_eq!(signals(&request, &rule), vec![(10.0, "HOME".to_string())]);
 }
 
 #[test]
-fn unreadable_signal_bodies_are_skipped() {
-    let truncated = exchange("POST", "api2.amplitude.com", "/2/httpapi", 1.0, Some(r#"{"events":[{"event_type":"screen_v"#), Some(200));
-    let text = exchange("POST", "api2.amplitude.com", "/2/httpapi", 2.0, Some("not json"), Some(200));
-    let empty = exchange("POST", "api2.amplitude.com", "/2/httpapi", 3.0, None, Some(200));
-    let built = map(&[truncated, text, empty, get("/a", 10.0)]);
-    assert!(built.screens.is_empty());
-    assert!(built.transitions.is_empty());
-}
-
-#[test]
-fn requests_belong_to_the_last_signal_at_or_before_their_start() {
-    let built = map(&[
-        get("/early", 50.0),
-        get("/on-time", 100.0),
-        get("/later", 199.0),
-        get("/second", 250.0),
-        signal(900.0, &[("SECOND", 200.0), ("FIRST", 100.0)]),
-    ]);
-    assert_eq!(paths(screen(&built, "FIRST")), ["/later", "/on-time"]);
-    assert_eq!(paths(screen(&built, "SECOND")), ["/second"]);
-}
-
-#[test]
-fn empty_host_list_takes_every_host_but_the_signal_host() {
-    let built = map(&[
-        signal(1.0, &[("HOME", 1.0)]),
-        exchange("GET", "a.test", "/a", 2.0, None, Some(200)),
-        exchange("GET", "b.test", "/b", 3.0, None, Some(200)),
-        exchange("GET", "api2.amplitude.com", "/other", 4.0, None, Some(200)),
-    ]);
-    assert_eq!(paths(screen(&built, "HOME")), ["/a", "/b"]);
-}
-
-#[test]
-fn host_list_restricts_the_calls() {
-    let exchanges = [
-        signal(1.0, &[("HOME", 1.0)]),
-        exchange("GET", "a.test", "/a", 2.0, None, Some(200)),
-        exchange("GET", "b.test", "/b", 3.0, None, Some(200)),
-    ];
-    let built = build(&exchanges, &Options { hosts: vec!["B.test".into()], ..Options::default() }, 1);
-    assert_eq!(paths(screen(&built, "HOME")), ["/b"]);
-}
-
-#[test]
-fn visits_count_name_changes_and_transitions_link_consecutive_screens() {
-    let built = map(&[
-        signal(1.0, &[("HOME", 1.0), ("HOME", 2.0), ("ROUTE", 3.0)]),
-        signal(2.0, &[("HOME", 4.0), ("ROUTE", 5.0)]),
-        signal(3.0, &[("ROUTE", 5.0)]),
-    ]);
-    assert_eq!(screen(&built, "HOME").visits, 2);
-    assert_eq!(screen(&built, "ROUTE").visits, 2);
-    assert_eq!(
-        built.transitions,
-        vec![
-            Transition { from: "HOME".into(), to: "ROUTE".into(), count: 2, declared: false },
-            Transition { from: "ROUTE".into(), to: "HOME".into(), count: 1, declared: false },
-        ]
-    );
-}
-
-#[test]
-fn paths_normalize_id_segments() {
-    for (input, expected) in [
-        ("/v1/micro-visit-plan/route/12345", "/v1/micro-visit-plan/route/{id}"),
-        ("/v1/a/7", "/v1/a/{id}"),
-        ("/u/550e8400-e29b-41d4-a716-446655440000/x", "/u/{id}/x"),
-        ("/u/ABCDEFAB-ABCD-ABCD-ABCD-ABCDEFABCDEF", "/u/{id}"),
-        ("/clients/QR0001", "/clients/{id}"),
-        ("/v1/v2/edb-02/abc123", "/v1/v2/edb-02/{id}"),
-        ("/v1/abcd123", "/v1/abcd123"),
-        ("/a/12ab", "/a/12ab"),
-        ("/search?token=abc#frag", "/search"),
-        ("//double//slash/", "/double//slash/"),
-        ("/with space", "/with%20space"),
-        ("", "/"),
-    ] {
-        assert_eq!(normalize_path(input), expected, "{input}");
+fn unreadable_or_foreign_requests_have_no_signals() {
+    let rule = SignalRule::default();
+    let truncated = signal_request("api2.amplitude.com", "/2/httpapi", Some(r#"{"events":[{"event_type":"screen_v"#));
+    let text = signal_request("api2.amplitude.com", "/2/httpapi", Some("not json"));
+    let empty = signal_request("api2.amplitude.com", "/2/httpapi", None);
+    let other = signal_request("api.test", "/v1/orders", Some(r#"{"events":[]}"#));
+    for request in [truncated, text, empty, other] {
+        assert!(signals(&request, &rule).is_empty());
     }
 }
 
 #[test]
-fn calls_group_by_method_and_normalized_path() {
-    let built = map(&[
-        signal(1.0, &[("HOME", 1.0)]),
-        exchange("get", "api.test", "/r/111", 2.0, None, Some(500)),
-        exchange("GET", "api.test", "/r/222", 3.0, None, Some(200)),
-        exchange("GET", "api.test", "/r/333", 4.0, None, Some(200)),
-        exchange("GET", "api.test", "/r/444", 5.0, None, None),
-        exchange("POST", "api.test", "/r/444", 6.0, None, Some(201)),
+fn latest_screen_reads_the_newest_screen_view_of_a_signal() {
+    let rule = SignalRule::default();
+    let batch = signal(&[("HOME", 5.0), ("CART ", 9.0), ("PAY", 7.0)]);
+    assert_eq!(latest_screen(&batch, &rule).as_deref(), Some("CART"));
+    assert_eq!(latest_screen(&signal_request("api.test", "/v1/orders", None), &rule), None);
+}
+
+#[test]
+fn observe_counts_a_visit_per_change_of_screen_name() {
+    let map = run(&[
+        screen_at(1000.0, "HOME"),
+        screen_at(2000.0, "HOME"),
+        screen_at(3000.0, "ROUTE"),
+        screen_at(4000.0, "HOME"),
+        screen_at(5000.0, "ROUTE"),
     ]);
-    assert_eq!(
-        screen(&built, "HOME").calls,
-        vec![
-            Call { method: "GET".into(), path: "/r/{id}".into(), statuses: vec![200, 500], count: 4 },
-            Call { method: "POST".into(), path: "/r/{id}".into(), statuses: vec![201], count: 1 },
-        ]
+    assert_eq!(screen(&map, "HOME").visits, 2);
+    assert_eq!(screen(&map, "ROUTE").visits, 2);
+    assert_eq!(transition(&map, "HOME", "ROUTE").unwrap().count, 2);
+    assert_eq!(transition(&map, "ROUTE", "HOME").unwrap().count, 1);
+    assert!(transition(&map, "HOME", "HOME").is_none());
+}
+
+#[test]
+fn observe_records_first_and_last_seen_from_signal_times() {
+    let map = run(&[screen_at(1000.0, "HOME"), screen_at(2500.0, "HOME"), screen_at(3000.0, "ROUTE"), screen_at(9000.0, "HOME")]);
+    let home = screen(&map, "HOME");
+    assert_eq!((home.first_seen, home.last_seen), (1000, 9000));
+    let route = screen(&map, "ROUTE");
+    assert_eq!((route.first_seen, route.last_seen), (3000, 3000));
+}
+
+#[test]
+fn observe_orders_events_by_time_whatever_the_input_order() {
+    let ordered = [screen_at(1000.0, "A"), tap_at(2000.0, "go"), screen_at(3000.0, "B")];
+    let shuffled = [screen_at(3000.0, "B"), tap_at(2000.0, "go"), screen_at(1000.0, "A")];
+    assert_eq!(run(&shuffled), run(&ordered));
+    let map = run(&shuffled);
+    assert_eq!(transition(&map, "A", "B").unwrap().via, vec![Via { element: "go".into(), count: 1 }]);
+}
+
+#[test]
+fn observe_attaches_the_last_tap_within_ten_seconds_as_via() {
+    let map = run(&[
+        screen_at(1000.0, "A"),
+        tap_at(2000.0, "first"),
+        tap_at(5000.0, "second"),
+        screen_at(15_000.0, "B"),
+    ]);
+    let found = transition(&map, "A", "B").unwrap();
+    assert_eq!(found.count, 1);
+    assert_eq!(found.via, vec![Via { element: "second".into(), count: 1 }]);
+}
+
+#[test]
+fn observe_leaves_via_empty_when_the_tap_is_older_than_ten_seconds() {
+    let map = run(&[screen_at(1000.0, "A"), tap_at(2000.0, "late"), screen_at(12_001.0, "B")]);
+    let found = transition(&map, "A", "B").unwrap();
+    assert_eq!(found.count, 1);
+    assert!(found.via.is_empty());
+}
+
+#[test]
+fn observe_counts_via_per_element_across_visits() {
+    let map = run(&[
+        screen_at(1000.0, "A"),
+        tap_at(1500.0, "go"),
+        screen_at(2000.0, "B"),
+        screen_at(3000.0, "A"),
+        tap_at(3500.0, "go"),
+        screen_at(4000.0, "B"),
+        screen_at(5000.0, "A"),
+        screen_at(6000.0, "B"),
+    ]);
+    let found = transition(&map, "A", "B").unwrap();
+    assert_eq!(found.count, 3);
+    assert_eq!(found.via, vec![Via { element: "go".into(), count: 2 }]);
+}
+
+#[test]
+fn observe_records_no_transition_after_a_sixty_second_gap_without_taps() {
+    let map = run(&[screen_at(1000.0, "A"), screen_at(61_001.0, "B")]);
+    assert!(map.transitions.is_empty());
+    assert_eq!(screen(&map, "B").visits, 1);
+    let edge = run(&[screen_at(1000.0, "A"), screen_at(61_000.0, "B")]);
+    assert_eq!(transition(&edge, "A", "B").unwrap().count, 1);
+}
+
+#[test]
+fn observe_keeps_the_transition_after_a_long_gap_when_a_tap_happened() {
+    let map = run(&[screen_at(1000.0, "A"), tap_at(50_000.0, "go"), screen_at(70_000.0, "B")]);
+    assert_eq!(transition(&map, "A", "B").unwrap().count, 1);
+}
+
+#[test]
+fn observe_places_taps_and_snapshot_elements_on_the_current_screen() {
+    let map = run(&[
+        tap_at(500.0, "before"),
+        screen_at(1000.0, "A"),
+        Event::Snapshot { time: 1500.0, elements: vec![seen("go", Kind::TestId), seen("idle", Kind::Desc)] },
+        tap_at(2000.0, "go"),
+        tap_at(2500.0, "go"),
+        screen_at(3000.0, "B"),
+        Event::Snapshot { time: 3000.0, elements: vec![seen("back", Kind::Text)] },
+        tap_at(3500.0, "back"),
+    ]);
+    assert_eq!(names(&map), ["A", "B"]);
+    assert_eq!(taps(&map, "A", "go"), 2);
+    assert_eq!(taps(&map, "A", "idle"), 0);
+    assert_eq!(taps(&map, "B", "back"), 1);
+    assert!(screen(&map, "A").elements.iter().all(|e| e.id != "before" && e.id != "back"));
+    let idle = screen(&map, "A").elements.iter().find(|e| e.id == "idle").unwrap();
+    assert_eq!(idle.kind, Kind::Desc);
+    assert_eq!(idle.bounds, Some([0.1, 0.2, 0.3, 0.4]));
+}
+
+#[test]
+fn observe_keeps_the_latest_bounds_of_an_element() {
+    let mut moved = seen("go", Kind::TestId);
+    moved.bounds = [0.5, 0.5, 0.1, 0.1];
+    let map = run(&[
+        screen_at(1000.0, "A"),
+        tap_at(1500.0, "go"),
+        Event::Tap { time: 2000.0, element: moved },
+    ]);
+    assert_eq!(screen(&map, "A").elements[0].bounds, Some([0.5, 0.5, 0.1, 0.1]));
+}
+
+#[test]
+fn observe_builds_one_session_row_from_the_session_info() {
+    let map = observe(
+        &[screen_at(1000.0, "A"), tap_at(1500.0, "go"), tap_at(1600.0, "go"), screen_at(2000.0, "B")],
+        "com.test.app",
+        &SessionInfo { id: 777, ended_at: 9999, device: "dev".into() },
     );
+    assert_eq!(map.version, 2);
+    assert_eq!(map.app, "com.test.app");
+    assert_eq!(map.generated_at, 9999);
+    assert_eq!(
+        map.sessions,
+        vec![Session { id: 777, started_at: 777, ended_at: 9999, device: "dev".into(), new_screens: 2, new_taps: 1 }]
+    );
+    assert!(map.screens.iter().all(|s| !s.elements.iter().any(|e| e.taps == 0)));
+}
+
+fn session(id: u64, events: &[Event]) -> ScreenMap {
+    observe(events, "com.test.app", &info(id))
+}
+
+fn first_session() -> ScreenMap {
+    session(
+        100,
+        &[
+            screen_at(1000.0, "A"),
+            Event::Snapshot { time: 1100.0, elements: vec![seen("go", Kind::TestId), seen("other", Kind::TestId)] },
+            tap_at(1500.0, "go"),
+            screen_at(2000.0, "B"),
+        ],
+    )
+}
+
+fn second_session() -> ScreenMap {
+    session(
+        200,
+        &[
+            screen_at(5000.0, "A"),
+            tap_at(5500.0, "go"),
+            tap_at(5600.0, "other"),
+            screen_at(6000.0, "B"),
+            screen_at(7000.0, "C"),
+        ],
+    )
+}
+
+fn empty(app: &str) -> ScreenMap {
+    ScreenMap { version: VERSION, app: app.into(), generated_at: 0, screens: vec![], transitions: vec![], sessions: vec![] }
+}
+
+#[test]
+fn add_sums_visits_taps_transitions_and_via() {
+    let added = add(add(empty("com.test.app"), first_session()), second_session());
+    assert_eq!(screen(&added, "A").visits, 2);
+    assert_eq!(screen(&added, "B").visits, 2);
+    assert_eq!(screen(&added, "C").visits, 1);
+    assert_eq!(taps(&added, "A", "go"), 2);
+    assert_eq!(taps(&added, "A", "other"), 1);
+    let found = transition(&added, "A", "B").unwrap();
+    assert_eq!(found.count, 2);
+    assert_eq!(found.via, vec![Via { element: "go".into(), count: 1 }, Via { element: "other".into(), count: 1 }]);
+    let a = screen(&added, "A");
+    assert_eq!((a.first_seen, a.last_seen), (1000, 5000));
+    assert_eq!(added.sessions.iter().map(|s| s.id).collect::<Vec<_>>(), [100, 200]);
+    assert_eq!(added.generated_at, 1200);
+}
+
+#[test]
+fn add_recomputes_new_screens_and_taps_against_the_base() {
+    let base = add(empty("com.test.app"), first_session());
+    assert_eq!((base.sessions[0].new_screens, base.sessions[0].new_taps), (2, 1));
+    let added = add(base, second_session());
+    let row = added.sessions.iter().find(|s| s.id == 200).unwrap();
+    assert_eq!(row.new_screens, 1);
+    assert_eq!(row.new_taps, 1);
+}
+
+#[test]
+fn add_counts_screens_that_were_only_declared_as_new() {
+    let mut declared = empty("com.test.app");
+    declared.screens.push(Screen { name: "A".into(), navigator: Some("Nav".into()), visits: 0, first_seen: 0, last_seen: 0, elements: vec![] });
+    let added = add(declared, first_session());
+    assert_eq!(added.sessions[0].new_screens, 2);
+    assert_eq!(screen(&added, "A").navigator.as_deref(), Some("Nav"));
+}
+
+#[test]
+fn adding_the_same_session_twice_over_the_same_base_is_identical() {
+    let base = add(empty("com.test.app"), first_session());
+    let once = add(base.clone(), second_session());
+    let mut replay = base.clone();
+    replay.sessions.push(second_session().sessions[0].clone());
+    let twice = add(base.clone(), second_session());
+    assert_eq!(once, twice);
+    assert_eq!(once.sessions.len(), 2);
+    let replaced = add(replay, second_session());
+    assert_eq!(replaced.sessions.len(), 2);
+    assert_eq!(replaced.screens, once.screens);
+}
+
+#[test]
+fn add_keeps_the_latest_known_bounds() {
+    let mut moved = seen("go", Kind::TestId);
+    moved.bounds = [0.9, 0.9, 0.05, 0.05];
+    let later = session(300, &[screen_at(9000.0, "A"), Event::Tap { time: 9100.0, element: moved }]);
+    let added = add(add(empty("com.test.app"), first_session()), later);
+    let go = screen(&added, "A").elements.iter().find(|e| e.id == "go").unwrap();
+    assert_eq!(go.bounds, Some([0.9, 0.9, 0.05, 0.05]));
+    let other = screen(&added, "A").elements.iter().find(|e| e.id == "other").unwrap();
+    assert_eq!(other.bounds, Some([0.1, 0.2, 0.3, 0.4]));
+}
+
+#[test]
+fn merge_unions_entries_and_keeps_the_highest_counts() {
+    let previous = add(empty("com.test.app"), first_session());
+    let mut next = add(add(empty("com.test.app"), first_session()), second_session());
+    next.generated_at = 99;
+    next.transitions[0].declared = true;
+    let merged = merge(previous.clone(), next.clone());
+    assert_eq!(merged.generated_at, 99);
+    assert_eq!(names(&merged), ["A", "B", "C"]);
+    assert_eq!(screen(&merged, "A").visits, 2);
+    assert_eq!(taps(&merged, "A", "other"), 1);
+    assert!(transition(&merged, "A", "B").unwrap().declared);
+    assert_eq!(merged.sessions.len(), 2);
+    assert_eq!(merge(merged.clone(), next), merged);
+    let back = merge(merged.clone(), previous);
+    assert_eq!((&back.screens, &back.transitions, &back.sessions), (&merged.screens, &merged.transitions, &merged.sessions));
+    assert_eq!(merge(merged.clone(), merged.clone()), merged);
+}
+
+#[test]
+fn merge_keeps_the_larger_count_instead_of_summing() {
+    let one = add(empty("com.test.app"), first_session());
+    let merged = merge(one.clone(), one.clone());
+    assert_eq!(screen(&merged, "A").visits, 1);
+    assert_eq!(taps(&merged, "A", "go"), 1);
+    assert_eq!(transition(&merged, "A", "B").unwrap().via, vec![Via { element: "go".into(), count: 1 }]);
+}
+
+fn walk(path: &[(&str, Option<&str>)]) -> ScreenMap {
+    let mut events = vec![screen_at(1000.0, path[0].0)];
+    let mut time = 1000.0;
+    for (name, element) in path.iter().skip(1) {
+        time += 1000.0;
+        if let Some(element) = element {
+            events.push(tap_at(time - 500.0, element));
+        }
+        events.push(screen_at(time, name));
+    }
+    observe(&events, "com.test.app", &info(1))
+}
+
+#[test]
+fn steps_follow_taps_and_automatic_hops_from_the_entry_screen() {
+    let map = walk(&[("HOME", None), ("LIST", Some("btn_list")), ("DETAIL", None)]);
+    let result = steps(&map);
+    assert_eq!(result["HOME"], ["launch com.test.app"]);
+    assert_eq!(result["LIST"], ["launch com.test.app", "tap btn_list"]);
+    assert_eq!(result["DETAIL"], ["launch com.test.app", "tap btn_list", "wait DETAIL"]);
+    assert_eq!(result.len(), 3);
+}
+
+#[test]
+fn steps_omit_screens_that_no_seen_transition_reaches() {
+    let mut map = walk(&[("HOME", None), ("LIST", Some("btn_list"))]);
+    map.screens.push(Screen { name: "ORPHAN".into(), navigator: None, visits: 1, first_seen: 90_000, last_seen: 90_000, elements: vec![] });
+    map.screens.push(Screen { name: "DECLARED".into(), navigator: None, visits: 0, first_seen: 0, last_seen: 0, elements: vec![] });
+    map.transitions.push(Transition { from: "HOME".into(), to: "DECLARED".into(), count: 0, declared: true, via: vec![] });
+    map.screens.sort_by(|a, b| a.name.cmp(&b.name));
+    let result = steps(&map);
+    assert_eq!(result.keys().map(String::as_str).collect::<Vec<_>>(), ["HOME", "LIST"]);
+}
+
+#[test]
+fn steps_use_the_shortest_path_and_the_most_used_element() {
+    let mut map = walk(&[("HOME", None), ("MID", Some("a")), ("END", Some("b"))]);
+    map.transitions.push(Transition {
+        from: "HOME".into(),
+        to: "END".into(),
+        count: 3,
+        declared: false,
+        via: vec![Via { element: "x".into(), count: 1 }, Via { element: "y".into(), count: 2 }],
+    });
+    let result = steps(&map);
+    assert_eq!(result["END"], ["launch com.test.app", "tap y"]);
+}
+
+#[test]
+fn steps_launch_app_literally_when_the_app_is_unnamed() {
+    let mut map = walk(&[("HOME", None)]);
+    map.app = String::new();
+    assert_eq!(steps(&map)["HOME"], ["launch app"]);
+    assert!(steps(&empty("x")).is_empty());
+}
+
+#[test]
+fn steps_start_at_the_earliest_screen_when_everything_is_reached_by_a_cycle() {
+    let map = walk(&[("A", None), ("B", Some("go")), ("A", Some("back"))]);
+    let result = steps(&map);
+    assert_eq!(result["A"], ["launch com.test.app"]);
+    assert_eq!(result["B"], ["launch com.test.app", "tap go"]);
 }
 
 #[test]
 fn file_format_matches_the_contract_exactly() {
-    let built = map(&[signal(1.0, &[("HOME", 1.0), ("MY_ROUTE ", 3.0)]), get("/v1/route/987", 4.0)]);
+    let map = observe(
+        &[
+            screen_at(1000.0, "HOME"),
+            Event::Snapshot { time: 1100.0, elements: vec![Seen { id: "hint".into(), kind: Kind::Desc, bounds: [0.5, 0.25, 0.5, 0.25] }] },
+            Event::Tap { time: 1500.0, element: Seen { id: "go".into(), kind: Kind::TestId, bounds: [0.0, 0.0, 0.5, 0.5] } },
+            Event::Tap { time: 1600.0, element: Seen { id: "Next".into(), kind: Kind::Text, bounds: [0.5, 0.5, 0.5, 0.5] } },
+            screen_at(2000.0, "ROUTE"),
+        ],
+        "com.test.app",
+        &SessionInfo { id: 50, ended_at: 60, device: "emu".into() },
+    );
     assert_eq!(
-        serde_json::to_value(&built).unwrap(),
+        serde_json::to_value(&map).unwrap(),
         json!({
-            "version": 1,
+            "version": 2,
             "app": "com.test.app",
-            "generatedAt": 1000,
+            "generatedAt": 60,
             "screens": [
-                {"name": "HOME", "navigator": null, "visits": 1, "calls": []},
-                {"name": "MY_ROUTE", "navigator": null, "visits": 1, "calls": [
-                    {"method": "GET", "path": "/v1/route/{id}", "statuses": [200], "count": 1}
-                ]}
+                {"name": "HOME", "navigator": null, "visits": 1, "firstSeen": 1000, "lastSeen": 1000, "elements": [
+                    {"id": "go", "kind": "testId", "taps": 1, "bounds": [0.0, 0.0, 0.5, 0.5]},
+                    {"id": "hint", "kind": "desc", "taps": 0, "bounds": [0.5, 0.25, 0.5, 0.25]},
+                    {"id": "Next", "kind": "text", "taps": 1, "bounds": [0.5, 0.5, 0.5, 0.5]}
+                ]},
+                {"name": "ROUTE", "navigator": null, "visits": 1, "firstSeen": 2000, "lastSeen": 2000, "elements": []}
             ],
-            "transitions": [{"from": "HOME", "to": "MY_ROUTE", "count": 1, "declared": false}]
+            "transitions": [{"from": "HOME", "to": "ROUTE", "count": 1, "declared": false, "via": [{"element": "Next", "count": 1}]}],
+            "sessions": [{"id": 50, "startedAt": 50, "endedAt": 60, "device": "emu", "newScreens": 2, "newTaps": 2}]
         })
     );
 }
 
 #[test]
-fn file_never_holds_hosts_queries_bodies_headers_or_tokens() {
-    let mut call = exchange("POST", "private-host.test", "/login?token=tok-123&lat=19.4", 2.0, Some(r#"{"user_id":"u-999"}"#), Some(200));
-    call.request.headers = vec![bh_core::types::Header { name: "Authorization".into(), value: "Bearer abc".into() }];
-    let text = serde_json::to_string(&map(&[signal(1.0, &[("HOME", 1.0)]), call])).unwrap();
-    for leak in ["private-host", "tok-123", "19.4", "u-999", "Bearer", "secret-key", "amplitude", "?"] {
-        assert!(!text.contains(leak), "{leak} leaked: {text}");
-    }
-}
-
-fn sample(count: u64, statuses: &[u16], declared: bool, navigator: Option<&str>) -> ScreenMap {
-    ScreenMap {
-        version: 1,
-        app: "com.test.app".into(),
-        generated_at: 10,
-        screens: vec![Screen {
-            name: "HOME".into(),
-            navigator: navigator.map(Into::into),
-            visits: count,
-            calls: vec![Call { method: "GET".into(), path: "/a".into(), statuses: statuses.to_vec(), count }],
-        }],
-        transitions: vec![Transition { from: "HOME".into(), to: "ROUTE".into(), count, declared }],
-    }
-}
-
-#[test]
-fn merge_unions_entries_and_keeps_the_highest_counts() {
-    let mut next = sample(2, &[404], false, None);
-    next.generated_at = 99;
-    next.screens.push(Screen { name: "ALPHA".into(), navigator: None, visits: 1, calls: vec![] });
-    next.screens[0].calls.push(Call { method: "GET".into(), path: "/0".into(), statuses: vec![200], count: 1 });
-    next.transitions.push(Transition { from: "ALPHA".into(), to: "HOME".into(), count: 1, declared: false });
-    let merged = merge(sample(5, &[200], true, Some("AppNavigator")), next);
-    assert_eq!(merged.generated_at, 99);
-    assert_eq!(names(&merged), ["ALPHA", "HOME"]);
-    let home = screen(&merged, "HOME");
-    assert_eq!(home.visits, 5);
-    assert_eq!(home.navigator.as_deref(), Some("AppNavigator"));
-    assert_eq!(paths(home), ["/0", "/a"]);
-    assert_eq!(home.calls[1].statuses, [200, 404]);
-    assert_eq!(home.calls[1].count, 5);
-    assert_eq!(merged.transitions.len(), 2);
-    assert_eq!(merged.transitions[0].from, "ALPHA");
-    assert_eq!(merged.transitions[1], Transition { from: "HOME".into(), to: "ROUTE".into(), count: 5, declared: true });
+fn files_reject_unknown_fields() {
+    let text = r#"{"version":2,"app":"","generatedAt":1,"screens":[],"transitions":[],"sessions":[],"calls":[]}"#;
+    assert!(serde_json::from_str::<ScreenMap>(text).is_err());
 }
 
 fn scratch(name: &str) -> std::path::PathBuf {
@@ -268,7 +498,7 @@ fn scratch(name: &str) -> std::path::PathBuf {
 fn saving_the_same_session_twice_changes_nothing() {
     let dir = scratch("twice");
     let path = dir.join("app.screenmap.json");
-    let first = sample(2, &[200], false, None);
+    let first = first_session();
     save(&path, first.clone()).unwrap();
     let before = std::fs::read(&path).unwrap();
     let mut again = first;
@@ -284,26 +514,28 @@ fn saving_the_same_session_twice_changes_nothing() {
 fn saving_over_a_map_merges_it() {
     let dir = scratch("merge");
     let path = dir.join("app.screenmap.json");
-    save(&path, sample(5, &[200], true, None)).unwrap();
-    let saved = save(&path, sample(1, &[500], false, None)).unwrap();
-    assert_eq!(saved.map.screens[0].calls[0].statuses, [200, 500]);
-    assert_eq!(saved.map.screens[0].visits, 5);
+    save(&path, first_session()).unwrap();
+    let saved = save(&path, second_session()).unwrap();
+    assert_eq!(names(&saved.map), ["A", "B", "C"]);
+    assert_eq!(saved.map.sessions.len(), 2);
     let written: ScreenMap = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(written, saved.map);
     std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
-fn saving_refuses_to_replace_a_file_that_is_not_a_screen_map() {
+fn saving_refuses_to_replace_a_file_that_is_not_a_version_2_screen_map() {
     let dir = scratch("foreign");
     let path = dir.join("app.screenmap.json");
     for content in [
         r#"{"something":"else"}"#,
-        r#"{"version":2,"app":"","generatedAt":1,"screens":[],"transitions":[]}"#,
-        r#"{"version":1,"app":"","generatedAt":1,"screens":[],"transitions":[],"extra":1}"#,
+        r#"{"version":1,"app":"","generatedAt":1,"screens":[],"transitions":[]}"#,
+        r#"{"version":2,"app":"","generatedAt":1,"screens":[],"transitions":[],"sessions":[],"extra":1}"#,
     ] {
         std::fs::write(&path, content).unwrap();
-        assert!(save(&path, sample(1, &[200], false, None)).is_err(), "{content}");
+        let error = save(&path, first_session()).unwrap_err();
+        assert!(matches!(error, SaveError::Foreign(..)), "{content}");
+        assert!(error.to_string().contains("version 2"), "{error}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), content);
     }
     std::fs::remove_dir_all(&dir).ok();
@@ -318,7 +550,7 @@ fn saved_files_always_use_the_screenmap_extension() {
         ("c", "c.screenmap.json"),
         ("d.screenmap", "d.screenmap.json"),
     ] {
-        let saved = save(&dir.join(chosen), sample(1, &[200], false, None)).unwrap();
+        let saved = save(&dir.join(chosen), first_session()).unwrap();
         assert_eq!(saved.path, dir.join(expected), "{chosen}");
         assert!(saved.path.exists());
     }
@@ -326,9 +558,47 @@ fn saved_files_always_use_the_screenmap_extension() {
 }
 
 #[test]
-fn latest_screen_reads_the_newest_screen_view_of_a_signal() {
-    let rule = SignalRule::default();
-    let batch = signal(10.0, &[("HOME", 5.0), ("CART ", 9.0), ("PAY", 7.0)]);
-    assert_eq!(latest_screen(&batch.request, &rule).as_deref(), Some("CART"));
-    assert_eq!(latest_screen(&get("/v1/orders", 3.0).request, &rule), None);
+fn persist_names_files_after_the_hex_of_the_app() {
+    let dir = std::path::Path::new("/maps");
+    assert_eq!(persist::map_file(dir, "ab"), dir.join("6162.json"));
+    assert_eq!(persist::map_file(dir, ""), dir.join("_.json"));
+    assert_eq!(persist::map_file(dir, "  "), dir.join("_.json"));
+}
+
+#[test]
+fn persist_round_trips_lists_and_removes_maps() {
+    let dir = scratch("persist").join("nested");
+    assert_eq!(persist::load(&dir, "com.b").unwrap(), None);
+    assert!(persist::list(&dir).is_empty());
+    persist::remove(&dir, "com.b").unwrap();
+
+    let mut b = first_session();
+    b.app = "com.b".into();
+    let mut a = second_session();
+    a.app = "com.a".into();
+    persist::store(&dir, &b).unwrap();
+    persist::store(&dir, &a).unwrap();
+    assert_eq!(persist::load(&dir, "com.b").unwrap(), Some(b.clone()));
+    assert_eq!(persist::list(&dir), vec![a.clone(), b.clone()]);
+    assert!(std::fs::read_dir(&dir).unwrap().all(|e| e.unwrap().path().extension().unwrap() == "json"));
+
+    std::fs::write(dir.join("zz.json"), "not json").unwrap();
+    std::fs::write(dir.join("yy.json"), r#"{"version":1,"app":"x","generatedAt":1,"screens":[],"transitions":[]}"#).unwrap();
+    assert_eq!(persist::list(&dir), vec![a.clone(), b.clone()]);
+
+    persist::remove(&dir, "com.b").unwrap();
+    assert_eq!(persist::load(&dir, "com.b").unwrap(), None);
+    persist::remove(&dir, "com.b").unwrap();
+    assert_eq!(persist::list(&dir), vec![a]);
+    std::fs::remove_dir_all(dir.parent().unwrap()).ok();
+}
+
+#[test]
+fn persist_load_refuses_unreadable_or_other_version_files() {
+    let dir = scratch("persist-foreign");
+    for content in ["not json", r#"{"version":1,"app":"x","generatedAt":1,"screens":[],"transitions":[]}"#] {
+        std::fs::write(persist::map_file(&dir, "com.x"), content).unwrap();
+        assert!(matches!(persist::load(&dir, "com.x"), Err(SaveError::Foreign(..))), "{content}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
 }

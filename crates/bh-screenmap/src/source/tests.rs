@@ -77,7 +77,7 @@ const MainNavigator = () => (
     for screen in &map.screens {
         assert_eq!(screen.navigator.as_deref(), Some("MainNavigator"));
         assert_eq!(screen.visits, 0);
-        assert!(screen.calls.is_empty());
+        assert!(screen.elements.is_empty());
     }
 }
 
@@ -168,11 +168,12 @@ fn declared_screens_complete_the_observed_map() {
         ("src/Nav.tsx", "import { HomeScreen } from './screens/Home/HomeScreen';\nexport const N = () => (<><S.Screen name=\"Home\" component={HomeScreen} /><S.Screen name=\"Cart\" /></>);"),
     ]);
     let observed = ScreenMap {
-        version: 1,
+        version: 2,
         app: "com.test".into(),
         generated_at: 7,
-        screens: vec![Screen { name: "Home".into(), navigator: None, visits: 3, calls: vec![] }],
-        transitions: vec![Transition { from: "Home".into(), to: "Cart".into(), count: 2, declared: false }],
+        screens: vec![Screen { name: "Home".into(), navigator: None, visits: 3, first_seen: 5, last_seen: 9, elements: vec![] }],
+        transitions: vec![Transition { from: "Home".into(), to: "Cart".into(), count: 2, declared: false, via: vec![] }],
+        sessions: vec![],
     };
     let map = merge(project.read(), observed);
     assert_eq!(map.app, "com.test");
@@ -181,7 +182,7 @@ fn declared_screens_complete_the_observed_map() {
     assert_eq!(map.screens[0].visits, 0);
     assert_eq!(map.screens[1].visits, 3);
     assert_eq!(map.screens[1].navigator.as_deref(), Some("Nav"));
-    assert_eq!(map.transitions, vec![Transition { from: "Home".into(), to: "Cart".into(), count: 2, declared: true }]);
+    assert_eq!(map.transitions, vec![Transition { from: "Home".into(), to: "Cart".into(), count: 2, declared: true, via: vec![] }]);
 }
 
 #[test]

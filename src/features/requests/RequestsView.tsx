@@ -11,7 +11,8 @@ import { clampPaneWidth, RAIL_WIDTH } from "../../lib/pane";
 import { usePaneResize } from "../../lib/usePaneResize";
 import { EmptyState } from "../../components/ui/primitives";
 import { Button } from "../../components/ui/Button";
-import { clearFilters, matchFilters, quickCounts, type Filters } from "./filters";
+import { applyScreenFilter, clearFilters, matchFilters, quickCounts, type Filters } from "./filters";
+import { ScreenFilterChip } from "./ScreenFilterChip";
 import { RequestRow, RequestListHeader } from "./RequestRow";
 import { RequestsToolbar } from "./RequestsToolbar";
 import { TimeStrip } from "./TimeStrip";
@@ -56,6 +57,8 @@ export function RequestsView({
   const exchanges = useTraffic((s) => s.exchanges);
   const order = useTraffic((s) => s.order);
   const pendingSelectId = useTraffic((s) => s.pendingSelectId);
+  const screenFilter = useTraffic((s) => s.screenFilter);
+  const clearScreenFilter = useTraffic((s) => s.clearScreenFilter);
   const [selected, setSelected] = useState<number | null>(null);
   const [newCount, setNewCount] = useState(0);
   const [flashIds, setFlashIds] = useState<Set<number>>(new Set());
@@ -89,10 +92,11 @@ export function RequestsView({
   const slowMs = loadSlowMs();
   const hideDomain = filters.includeDomains.length === 1;
 
-  const all = useMemo(
+  const captured = useMemo(
     () => order.map((id) => exchanges.get(id)).filter((e): e is NonNullable<typeof e> => Boolean(e)),
     [order, exchanges],
   );
+  const all = useMemo(() => applyScreenFilter(captured, screenFilter), [captured, screenFilter]);
   const rows = useMemo(() => all.filter((ex) => matchFilters(ex, filters, slowMs)), [all, filters, slowMs]);
   const counts = useMemo(() => quickCounts(all, filters, slowMs), [all, filters, slowMs]);
   const range = useMemo(() => timeWindow(rows), [rows]);
@@ -395,6 +399,11 @@ export function RequestsView({
               }
             />
           </div>
+          {screenFilter != null && (
+            <div className="flex shrink-0 items-center px-3 pb-2">
+              <ScreenFilterChip screen={screenFilter.screen} onClear={clearScreenFilter} />
+            </div>
+          )}
           <div className="shrink-0 px-1.5">
             <RequestListHeader hideDomain={hideDomain} />
           </div>
@@ -403,7 +412,10 @@ export function RequestsView({
               {rows.length === 0 && all.length > 0 ? (
                 <div className="flex flex-col items-center gap-2">
                   <EmptyState title="No requests match your filters" hint={`${all.length} captured requests are hidden`} />
-                  <Button variant="subtle" onClick={() => onFiltersChange(clearFilters())}>
+                  <Button variant="subtle" onClick={() => {
+                      onFiltersChange(clearFilters());
+                      clearScreenFilter();
+                    }}>
                     Clear filters
                   </Button>
                 </div>

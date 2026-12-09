@@ -1,5 +1,6 @@
 import type { RouteFileStatus, RouteHealth, RoutedTo, TrafficEvent } from "../store/types";
 import { loadEnabledRoutes } from "./prefs";
+import type { AppSummary, ScreenElement, ScreenMap, SessionRow } from "../features/screenmap/types";
 
 const HOSTS = ["api.mock.dev", "cdn.mock.dev", "auth.mock.dev", "graphql.mock.dev"];
 const PATHS = ["/v1/users", "/v1/orders", "/v1/session", "/graphql", "/v1/items?page=2", "/health"];
@@ -58,7 +59,17 @@ function mockHealth(target: string): RouteHealth {
   return /:(4020|50\d\d)$/.test(target) ? "down" : "up";
 }
 
+export const SCREENMAP_MOCK_COMMANDS = [
+  "screenmap_apps",
+  "screenmap_current",
+  "screenmap_screen",
+  "screenmap_reset",
+  "screenmap_save",
+  "screenmap_requests",
+];
+
 export const ROUTE_MOCK_COMMANDS = [
+  ...SCREENMAP_MOCK_COMMANDS,
   "list_routes",
   "reload_routes",
   "routes_health",
@@ -67,7 +78,232 @@ export const ROUTE_MOCK_COMMANDS = [
   "remove_route_file",
 ];
 
+type MockElement = ScreenElement;
+
+function el(id: string, kind: MockElement["kind"], taps: number, bounds: MockElement["bounds"]): MockElement {
+  return { id, kind, taps, bounds };
+}
+
+function via(element: string, count: number) {
+  return { element, count };
+}
+
+function shopMap(now: number): ScreenMap {
+  const min = 60_000;
+  const start = now - 8 * min;
+  return {
+    version: 2,
+    app: "com.example.shop",
+    generatedAt: now,
+    screens: [
+      {
+        name: "HOME",
+        navigator: "ShopNavigator",
+        visits: 9,
+        firstSeen: now - 3 * 86_400_000,
+        lastSeen: now - 2 * min,
+        elements: [
+          el("btn_search", "testId", 6, [0.06, 0.08, 0.88, 0.06]),
+          el("btn_category_0", "testId", 4, [0.06, 0.2, 0.4, 0.14]),
+          el("btn_cart", "testId", 3, [0.8, 0.94, 0.14, 0.05]),
+          el("btn_settings", "testId", 0, [0.06, 0.94, 0.14, 0.05]),
+          el("Promo banner", "desc", 0, [0.06, 0.38, 0.88, 0.2]),
+        ],
+      },
+      {
+        name: "CATALOG",
+        navigator: "ShopNavigator",
+        visits: 5,
+        firstSeen: now - 2 * 86_400_000,
+        lastSeen: now - 5 * min,
+        elements: [
+          el("btn_product_0", "testId", 5, [0.04, 0.16, 0.44, 0.3]),
+          el("btn_product_1", "testId", 2, [0.52, 0.16, 0.44, 0.3]),
+          el("btn_filter", "testId", 0, [0.74, 0.07, 0.2, 0.05]),
+          el("Sort by price", "text", 0, null),
+        ],
+      },
+      {
+        name: "PRODUCT",
+        navigator: "ShopNavigator",
+        visits: 4,
+        firstSeen: start + 2 * min,
+        lastSeen: now - 4 * min,
+        elements: [
+          el("btn_add_to_cart", "testId", 4, [0.06, 0.86, 0.88, 0.07]),
+          el("btn_favourite", "testId", 1, [0.84, 0.08, 0.1, 0.05]),
+          el("btn_share", "testId", 0, [0.7, 0.08, 0.1, 0.05]),
+        ],
+      },
+      {
+        name: "CART",
+        navigator: "ShopNavigator",
+        visits: 3,
+        firstSeen: start + 3 * min,
+        lastSeen: now - 3 * min,
+        elements: [
+          el("btn_checkout", "testId", 2, [0.06, 0.88, 0.88, 0.07]),
+          el("btn_remove_item_0", "testId", 1, [0.8, 0.22, 0.12, 0.05]),
+          el("btn_promo_code", "testId", 0, [0.06, 0.7, 0.88, 0.06]),
+        ],
+      },
+      {
+        name: "CHECKOUT",
+        navigator: "ShopNavigator",
+        visits: 1,
+        firstSeen: start + 5 * min,
+        lastSeen: start + 5 * min,
+        elements: [el("btn_pay", "testId", 0, [0.06, 0.88, 0.88, 0.07])],
+      },
+      { name: "SETTINGS", navigator: "ShopNavigator", visits: 0, firstSeen: 0, lastSeen: 0, elements: [] },
+    ],
+    transitions: [
+      { from: "HOME", to: "CATALOG", count: 4, declared: false, via: [via("btn_category_0", 3), via("btn_search", 1)] },
+      { from: "CATALOG", to: "HOME", count: 2, declared: false, via: [] },
+      { from: "CATALOG", to: "PRODUCT", count: 7, declared: false, via: [via("btn_product_0", 5), via("btn_product_1", 2)] },
+      { from: "PRODUCT", to: "CART", count: 3, declared: false, via: [via("btn_add_to_cart", 3)] },
+      { from: "HOME", to: "CART", count: 1, declared: false, via: [via("btn_cart", 1)] },
+      { from: "CART", to: "CHECKOUT", count: 1, declared: false, via: [] },
+      { from: "HOME", to: "SETTINGS", count: 0, declared: true, via: [] },
+    ],
+    sessions: [
+      { id: now - 3 * 86_400_000, startedAt: now - 3 * 86_400_000, endedAt: now - 3 * 86_400_000 + 14 * min, device: "emulator-5554", newScreens: 3, newTaps: 9 },
+      { id: now - 86_400_000, startedAt: now - 86_400_000, endedAt: now - 86_400_000 + 22 * min, device: "emulator-5554", newScreens: 1, newTaps: 6 },
+      { id: start, startedAt: start, endedAt: now, device: "emulator-5554", newScreens: 3, newTaps: 11 },
+    ],
+  };
+}
+
+function fleetMap(now: number): ScreenMap {
+  const day = 86_400_000;
+  return {
+    version: 2,
+    app: "com.example.fleet",
+    generatedAt: now - 2 * day,
+    screens: [
+      {
+        name: "DASHBOARD",
+        navigator: "RootNavigator",
+        visits: 6,
+        firstSeen: now - 6 * day,
+        lastSeen: now - 2 * day,
+        elements: [
+          el("tab_trips", "testId", 3, [0.0, 0.94, 0.33, 0.06]),
+          el("tab_map", "testId", 2, [0.33, 0.94, 0.33, 0.06]),
+          el("tab_alerts", "testId", 0, [0.66, 0.94, 0.33, 0.06]),
+        ],
+      },
+      {
+        name: "TRIPS",
+        navigator: "RootNavigator",
+        visits: 3,
+        firstSeen: now - 6 * day,
+        lastSeen: now - 2 * day,
+        elements: [el("trip_row_0", "testId", 2, [0.04, 0.16, 0.92, 0.1]), el("btn_export", "desc", 0, null)],
+      },
+      {
+        name: "MAP",
+        navigator: "RootNavigator",
+        visits: 2,
+        firstSeen: now - 5 * day,
+        lastSeen: now - 2 * day,
+        elements: [el("btn_recenter", "testId", 1, [0.8, 0.8, 0.14, 0.07])],
+      },
+      { name: "ALERTS", navigator: "RootNavigator", visits: 0, firstSeen: 0, lastSeen: 0, elements: [] },
+    ],
+    transitions: [
+      { from: "DASHBOARD", to: "TRIPS", count: 3, declared: false, via: [via("tab_trips", 3)] },
+      { from: "DASHBOARD", to: "MAP", count: 2, declared: false, via: [via("tab_map", 2)] },
+      { from: "TRIPS", to: "DASHBOARD", count: 1, declared: false, via: [] },
+      { from: "DASHBOARD", to: "ALERTS", count: 0, declared: true, via: [] },
+    ],
+    sessions: [
+      { id: now - 6 * day, startedAt: now - 6 * day, endedAt: now - 6 * day + 9 * 60_000, device: "R5CT1234567", newScreens: 3, newTaps: 5 },
+      { id: now - 2 * day, startedAt: now - 2 * day, endedAt: now - 2 * day + 65 * 60_000, device: "R5CT1234567", newScreens: 0, newTaps: 3 },
+    ],
+  };
+}
+
+const MOCK_STEPS: Record<string, Record<string, string[]>> = {
+  "com.example.shop": {
+    HOME: ["launch com.example.shop"],
+    CATALOG: ["launch com.example.shop", "tap btn_category_0"],
+    PRODUCT: ["launch com.example.shop", "tap btn_category_0", "tap btn_product_0"],
+    CART: ["launch com.example.shop", "tap btn_cart"],
+    CHECKOUT: ["launch com.example.shop", "tap btn_cart", "wait CHECKOUT"],
+  },
+  "com.example.fleet": {
+    DASHBOARD: ["launch com.example.fleet"],
+    TRIPS: ["launch com.example.fleet", "tap tab_trips"],
+    MAP: ["launch com.example.fleet", "tap tab_map"],
+  },
+};
+
+const MOCK_LIVE_APP = "com.example.shop";
+
+export function createScreenMapMock(now: () => number = Date.now) {
+  const removed = new Set<string>();
+  const builders: Record<string, (at: number) => ScreenMap> = {
+    "com.example.shop": shopMap,
+    "com.example.fleet": fleetMap,
+  };
+  const maps = (at: number) =>
+    Object.entries(builders)
+      .filter(([app]) => !removed.has(app))
+      .map(([, build]) => build(at));
+
+  return {
+    async invoke(cmd: string, args: Record<string, unknown> = {}): Promise<unknown> {
+      const at = now();
+      switch (cmd) {
+        case "screenmap_apps": {
+          const all = maps(at);
+          const apps: AppSummary[] = all.map((map) => ({
+            app: map.app,
+            screens: map.screens.filter((s) => s.visits > 0).length,
+            transitions: map.transitions.filter((t) => t.count > 0).length,
+            elements: map.screens.reduce((sum, s) => sum + s.elements.filter((e) => e.taps > 0).length, 0),
+            sessions: map.sessions.length,
+            lastSeen: Math.max(0, ...map.screens.map((s) => s.lastSeen)),
+            live: map.app === MOCK_LIVE_APP,
+            shots: map.screens.filter((s) => s.visits > 0).slice(0, 5).map((s) => s.name),
+          }));
+          const sessions: SessionRow[] = all
+            .flatMap((map) => map.sessions.map((s) => ({ app: map.app, ...s })))
+            .sort((a, b) => b.startedAt - a.startedAt)
+            .slice(0, 20);
+          return { apps, sessions };
+        }
+        case "screenmap_current": {
+          const all = maps(at);
+          const wanted = typeof args.app === "string" ? args.app : MOCK_LIVE_APP;
+          const map = all.find((m) => m.app === wanted) ?? { ...(builders[MOCK_LIVE_APP](at)), screens: [], transitions: [], sessions: [], app: wanted };
+          const live = map.app === MOCK_LIVE_APP && !removed.has(MOCK_LIVE_APP);
+          return {
+            map,
+            projectError: null,
+            steps: MOCK_STEPS[map.app] ?? {},
+            live,
+            sessionStartedAt: live ? at - 8 * 60_000 : null,
+            tapError: null,
+          };
+        }
+        case "screenmap_reset":
+          removed.add(String(args.app ?? ""));
+          return null;
+        case "screenmap_requests":
+          return args.app === MOCK_LIVE_APP && !removed.has(MOCK_LIVE_APP) ? [1, 2, 3] : [];
+        case "screenmap_save":
+          return `/mock/${String(args.app ?? "app")}.screenmap.json`;
+        default:
+          return null;
+      }
+    },
+  };
+}
+
 export function createRoutesMock(search: string, delayMs = 700) {
+  const screenMap = createScreenMapMock();
   const params = new URLSearchParams(search);
   let files = params.get("routes") === "empty" ? [] : MOCK_ROUTE_FILES;
   const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -112,6 +348,7 @@ export function createRoutesMock(search: string, delayMs = 700) {
   return {
     pickFile: () => (params.get("file") === "broken" ? "/mock/broken.json" : "/mock/chosen.json"),
     async invoke(cmd: string, args: Record<string, unknown> = {}): Promise<unknown> {
+      if (SCREENMAP_MOCK_COMMANDS.includes(cmd)) return screenMap.invoke(cmd, args);
       switch (cmd) {
         case "discover_routes":
           return discover(String(args.address));

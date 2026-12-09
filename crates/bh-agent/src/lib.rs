@@ -4,5 +4,5 @@ pub mod store;
 pub mod tools;
 
 pub use http::{ServerHandle, discovery_path, generate_token, serve, serve_with};
-pub use store::{AgentConnections, AgentLimits, AgentStore, ScreenMapStatus};
+pub use store::{AgentConnections, AgentLimits, AgentStore, AppSummary, ScreenMapStatus, SessionRow};
 pub use tools::{TOOL_CATALOG, ToolSpec, catalog};

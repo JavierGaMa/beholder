@@ -210,26 +210,68 @@ pub async fn agent_mcp_config() -> Result<String, String> {
     serde_json::to_string_pretty(&snippet).map_err(|e| e.to_string())
 }
 
+#[derive(serde::Serialize)]
+pub struct ScreenMapApps {
+    pub apps: Vec<bh_agent::AppSummary>,
+    pub sessions: Vec<bh_agent::SessionRow>,
+}
+
+const SHOTS: usize = 5;
+
+fn stored_shots(screens: &Path, map: &bh_screenmap::ScreenMap) -> Vec<String> {
+    let mut seen: Vec<&bh_screenmap::Screen> = map
+        .screens
+        .iter()
+        .filter(|s| bh_screenmap::screens::screen_file(screens, &map.app, &s.name).is_file())
+        .collect();
+    seen.sort_by(|a, b| b.last_seen.cmp(&a.last_seen).then(a.name.cmp(&b.name)));
+    seen.into_iter().take(SHOTS).map(|s| s.name.clone()).collect()
+}
+
+#[tauri::command]
+pub async fn screenmap_apps(
+    handle: tauri::AppHandle,
+    agent: State<'_, crate::state::AgentState>,
+) -> Result<ScreenMapApps, String> {
+    let store = agent.store.clone();
+    let screens = handle.path().app_local_data_dir().ok().map(|dir| crate::screenshots::screens_dir(&dir));
+    tauri::async_runtime::spawn_blocking(move || {
+        let (mut apps, sessions) = store.screenmap_apps();
+        if let Some(screens) = screens {
+            for summary in &mut apps {
+                let map = store.screenmap_status(Some(&summary.app)).map;
+                summary.shots = stored_shots(&screens, &map);
+            }
+        }
+        ScreenMapApps { apps, sessions }
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub async fn screenmap_current(
     agent: State<'_, crate::state::AgentState>,
+    app: Option<String>,
 ) -> Result<bh_agent::ScreenMapStatus, String> {
     let store = agent.store.clone();
-    tauri::async_runtime::spawn_blocking(move || store.screenmap_status())
+    tauri::async_runtime::spawn_blocking(move || store.screenmap_status(app.as_deref()))
         .await
         .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 pub async fn screenmap_save(
-    app: tauri::AppHandle,
+    handle: tauri::AppHandle,
     agent: State<'_, crate::state::AgentState>,
     path: String,
+    app: Option<String>,
 ) -> Result<String, String> {
     let store = agent.store.clone();
-    let screens = app.path().app_local_data_dir().ok().map(|dir| crate::screenshots::screens_dir(&dir));
+    let screens = handle.path().app_local_data_dir().ok().map(|dir| crate::screenshots::screens_dir(&dir));
     tauri::async_runtime::spawn_blocking(move || {
-        let saved = bh_screenmap::save(std::path::Path::new(&path), store.screenmap()).map_err(|e| e.to_string())?;
+        let map = store.screenmap_status(app.as_deref()).map;
+        let saved = bh_screenmap::save(std::path::Path::new(&path), map).map_err(|e| e.to_string())?;
         if let Some(dir) = screens {
             let names = saved.map.screens.iter().map(|s| s.name.as_str());
             bh_screenmap::screens::export(&dir, &saved.map.app, names, &saved.path).map_err(|e| e.to_string())?;
@@ -238,6 +280,44 @@ pub async fn screenmap_save(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn screenmap_reset(
+    handle: tauri::AppHandle,
+    agent: State<'_, crate::state::AgentState>,
+    app: String,
+) -> Result<(), String> {
+    let store = agent.store.clone();
+    let screens = handle.path().app_local_data_dir().ok().map(|dir| crate::screenshots::screens_dir(&dir));
+    tauri::async_runtime::spawn_blocking(move || {
+        store.screenmap_reset(&app)?;
+        if let Some(dir) = screens {
+            let folder = bh_screenmap::screens::screen_file(&dir, &app, "x");
+            if let Some(folder) = folder.parent().filter(|f| f.starts_with(&dir) && *f != dir) {
+                match std::fs::remove_dir_all(folder) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(format!("cannot remove {}: {e}", folder.display())),
+                }
+            }
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn screenmap_requests(
+    agent: State<'_, crate::state::AgentState>,
+    app: String,
+    screen: String,
+) -> Result<Vec<u64>, String> {
+    let store = agent.store.clone();
+    tauri::async_runtime::spawn_blocking(move || store.screenmap_requests(&app, &screen))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

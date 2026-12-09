@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   activeTokens,
+  applyScreenFilter,
   clearFilters,
   cycleDomain,
   domainOptions,
@@ -234,5 +235,26 @@ describe("filters can always be undone", () => {
       everything,
     );
     expect(left).toEqual({ ...base, text: "api" });
+  });
+});
+
+describe("screen filter", () => {
+  const rows = [1, 2, 3, 4].map((id) => ({ ...ex({ host: id % 2 ? "a.dev" : "b.dev" }), id }));
+
+  it("keeps only the ids in the set", () => {
+    const kept = applyScreenFilter(rows, { screen: "HOME", ids: [2, 3, 99] });
+    expect(kept.map((r) => r.id)).toEqual([2, 3]);
+  });
+
+  it("is a no-op without a filter and leaves matchFilters and clearFilters untouched", () => {
+    expect(applyScreenFilter(rows, null)).toBe(rows);
+    expect(Object.keys(clearFilters())).toEqual(Object.keys(base));
+    expect(rows.filter((r) => matchFilters(r, { ...base, includeDomains: ["a.dev"] })).map((r) => r.id)).toEqual([1, 3]);
+  });
+
+  it("composes with an existing filter", () => {
+    const scoped = applyScreenFilter(rows, { screen: "HOME", ids: [2, 3] });
+    const kept = scoped.filter((r) => matchFilters(r, { ...base, includeDomains: ["a.dev"] }));
+    expect(kept.map((r) => r.id)).toEqual([3]);
   });
 });

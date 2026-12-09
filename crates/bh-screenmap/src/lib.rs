@@ -1,12 +1,30 @@
+pub mod persist;
 pub mod screens;
 pub mod source;
+pub mod touch;
+pub mod ui;
 
-use bh_core::types::{HttpExchange, HttpRequest};
+use bh_core::types::HttpRequest;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use thiserror::Error;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Kind {
+    TestId,
+    Desc,
+    Text,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Seen {
+    pub id: String,
+    pub kind: Kind,
+    pub bounds: [f32; 4],
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -34,52 +52,116 @@ impl Default for SignalRule {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Options {
     pub app: String,
     pub project: Option<String>,
     pub hosts: Vec<String>,
+    pub taps: bool,
     #[serde(flatten)]
     pub rule: SignalRule,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ScreenMap {
-    pub version: u32,
-    pub app: String,
-    #[serde(rename = "generatedAt")]
-    pub generated_at: u64,
-    pub screens: Vec<Screen>,
-    pub transitions: Vec<Transition>,
+impl Default for Options {
+    fn default() -> Self {
+        Options {
+            app: String::new(),
+            project: None,
+            hosts: Vec::new(),
+            taps: true,
+            rule: SignalRule::default(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScreenMap {
+    pub version: u32,
+    pub app: String,
+    pub generated_at: u64,
+    pub screens: Vec<Screen>,
+    pub transitions: Vec<Transition>,
+    pub sessions: Vec<Session>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Screen {
     pub name: String,
     pub navigator: Option<String>,
     pub visits: u64,
-    pub calls: Vec<Call>,
+    pub first_seen: u64,
+    pub last_seen: u64,
+    pub elements: Vec<Element>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Call {
-    pub method: String,
-    pub path: String,
-    pub statuses: Vec<u16>,
-    pub count: u64,
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Element {
+    pub id: String,
+    pub kind: Kind,
+    pub taps: u64,
+    pub bounds: Option<[f32; 4]>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Transition {
     pub from: String,
     pub to: String,
     pub count: u64,
     pub declared: bool,
+    pub via: Vec<Via>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Via {
+    pub element: String,
+    pub count: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Session {
+    pub id: u64,
+    pub started_at: u64,
+    pub ended_at: u64,
+    pub device: String,
+    pub new_screens: u64,
+    pub new_taps: u64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Event {
+    Screen { time: f64, name: String },
+    Tap { time: f64, element: Seen },
+    Snapshot { time: f64, elements: Vec<Seen> },
+}
+
+impl Event {
+    fn time(&self) -> f64 {
+        match self {
+            Event::Screen { time, .. } | Event::Tap { time, .. } | Event::Snapshot { time, .. } => *time,
+        }
+    }
+
+    fn rank(&self) -> u8 {
+        match self {
+            Event::Screen { .. } => 0,
+            Event::Snapshot { .. } => 1,
+            Event::Tap { .. } => 2,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionInfo {
+    pub id: u64,
+    pub ended_at: u64,
+    pub device: String,
 }
 
 #[derive(Debug)]
@@ -88,87 +170,92 @@ pub struct Saved {
     pub map: ScreenMap,
 }
 
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const SUFFIX: &str = ".screenmap.json";
+const VIA_WINDOW_MS: f64 = 10_000.0;
+const GAP_MS: f64 = 60_000.0;
 
 #[derive(Debug, Error)]
 pub enum SaveError {
     #[error("cannot access {0}: {1}")]
     Io(PathBuf, std::io::Error),
-    #[error("{0} is not a version 1 screen map, choose another file: {1}")]
+    #[error("{0} is not a version 2 screen map, choose another file: {1}")]
     Foreign(PathBuf, String),
-}
-
-pub fn normalize_path(path: &str) -> String {
-    let path = path.split(['?', '#']).next().unwrap_or("");
-    let segments: Vec<String> = path
-        .trim_start_matches('/')
-        .split('/')
-        .map(normalize_segment)
-        .collect();
-    format!("/{}", segments.join("/"))
-}
-
-fn normalize_segment(segment: &str) -> String {
-    if is_id(segment) {
-        return "{id}".into();
-    }
-    segment
-        .chars()
-        .map(|c| {
-            if c.is_whitespace() || c.is_control() {
-                let mut buffer = [0u8; 4];
-                c.encode_utf8(&mut buffer).bytes().map(|b| format!("%{b:02X}")).collect()
-            } else {
-                c.to_string()
-            }
-        })
-        .collect()
-}
-
-fn is_id(segment: &str) -> bool {
-    let length = segment.chars().count();
-    let digits = segment.chars().filter(char::is_ascii_digit).count();
-    (length > 0 && digits == length) || (digits >= 3 && digits * 2 >= length) || is_uuid(segment)
-}
-
-fn is_uuid(segment: &str) -> bool {
-    segment.len() == 36
-        && segment.bytes().enumerate().all(|(i, b)| match i {
-            8 | 13 | 18 | 23 => b == b'-',
-            _ => b.is_ascii_hexdigit(),
-        })
 }
 
 #[derive(Default)]
 struct Accumulator {
     screens: BTreeMap<String, ScreenEntry>,
-    transitions: BTreeMap<(String, String), (u64, bool)>,
+    transitions: BTreeMap<(String, String), TransitionEntry>,
+    sessions: BTreeMap<u64, Session>,
 }
 
 #[derive(Default)]
 struct ScreenEntry {
     navigator: Option<String>,
     visits: u64,
-    calls: BTreeMap<(String, String), (BTreeSet<u16>, u64)>,
+    first_seen: u64,
+    last_seen: u64,
+    elements: BTreeMap<(Kind, String), ElementEntry>,
+}
+
+#[derive(Default)]
+struct ElementEntry {
+    taps: u64,
+    bounds: Option<[f32; 4]>,
+}
+
+#[derive(Default)]
+struct TransitionEntry {
+    count: u64,
+    declared: bool,
+    via: BTreeMap<String, u64>,
+}
+
+fn combine(sum: bool, a: u64, b: u64) -> u64 {
+    if sum {
+        a + b
+    } else {
+        a.max(b)
+    }
 }
 
 impl Accumulator {
-    fn absorb(&mut self, map: ScreenMap) {
+    fn seen(&mut self, name: &str, time: u64) {
+        let entry = self.screens.entry(name.to_string()).or_default();
+        if entry.first_seen == 0 || time < entry.first_seen {
+            entry.first_seen = time;
+        }
+        entry.last_seen = entry.last_seen.max(time);
+    }
+
+    fn absorb(&mut self, map: ScreenMap, sum: bool) {
         for screen in map.screens {
             let entry = self.screens.entry(screen.name).or_default();
             entry.navigator = screen.navigator.or(entry.navigator.take());
-            entry.visits = entry.visits.max(screen.visits);
-            for call in screen.calls {
-                let (statuses, count) = entry.calls.entry((call.path, call.method)).or_default();
-                statuses.extend(call.statuses);
-                *count = (*count).max(call.count);
+            entry.visits = combine(sum, entry.visits, screen.visits);
+            entry.first_seen = match (entry.first_seen, screen.first_seen) {
+                (0, other) | (other, 0) => other,
+                (a, b) => a.min(b),
+            };
+            entry.last_seen = entry.last_seen.max(screen.last_seen);
+            for element in screen.elements {
+                let held = entry.elements.entry((element.kind, element.id)).or_default();
+                held.taps = combine(sum, held.taps, element.taps);
+                held.bounds = element.bounds.or(held.bounds);
             }
         }
         for transition in map.transitions {
-            let (count, declared) = self.transitions.entry((transition.from, transition.to)).or_default();
-            *count = (*count).max(transition.count);
-            *declared |= transition.declared;
+            let entry = self.transitions.entry((transition.from, transition.to)).or_default();
+            entry.count = combine(sum, entry.count, transition.count);
+            entry.declared |= transition.declared;
+            for via in transition.via {
+                let count = entry.via.entry(via.element).or_default();
+                *count = combine(sum, *count, via.count);
+            }
+        }
+        for session in map.sessions {
+            self.sessions.insert(session.id, session);
         }
     }
 
@@ -180,24 +267,34 @@ impl Accumulator {
                 name,
                 navigator: entry.navigator,
                 visits: entry.visits,
-                calls: entry
-                    .calls
+                first_seen: entry.first_seen,
+                last_seen: entry.last_seen,
+                elements: entry
+                    .elements
                     .into_iter()
-                    .map(|((path, method), (statuses, count))| Call {
-                        method,
-                        path,
-                        statuses: statuses.into_iter().collect(),
-                        count,
-                    })
+                    .map(|((kind, id), element)| Element { id, kind, taps: element.taps, bounds: element.bounds })
                     .collect(),
             })
             .collect();
         let transitions = self
             .transitions
             .into_iter()
-            .map(|((from, to), (count, declared))| Transition { from, to, count, declared })
+            .map(|((from, to), entry)| Transition {
+                from,
+                to,
+                count: entry.count,
+                declared: entry.declared,
+                via: entry.via.into_iter().map(|(element, count)| Via { element, count }).collect(),
+            })
             .collect();
-        ScreenMap { version: VERSION, app, generated_at, screens, transitions }
+        ScreenMap {
+            version: VERSION,
+            app,
+            generated_at,
+            screens,
+            transitions,
+            sessions: self.sessions.into_values().collect(),
+        }
     }
 }
 
@@ -209,10 +306,14 @@ fn lookup<'a>(value: &'a Value, dotted: &str) -> Option<&'a Value> {
     dotted.split('.').try_fold(value, |value, key| value.get(key))
 }
 
-fn read_signals(request: &HttpRequest, rule: &SignalRule, signals: &mut Vec<(f64, String)>) {
-    let Some(body) = request.body.as_ref() else { return };
-    let Ok(body) = serde_json::from_str::<Value>(&body.text) else { return };
-    let Some(items) = lookup(&body, &rule.events).and_then(Value::as_array) else { return };
+pub fn signals(request: &HttpRequest, rule: &SignalRule) -> Vec<(f64, String)> {
+    let mut signals = Vec::new();
+    if !is_signal(request, rule) {
+        return signals;
+    }
+    let Some(body) = request.body.as_ref() else { return signals };
+    let Ok(body) = serde_json::from_str::<Value>(&body.text) else { return signals };
+    let Some(items) = lookup(&body, &rule.events).and_then(Value::as_array) else { return signals };
     for item in items {
         if lookup(item, &rule.type_field).and_then(Value::as_str) != Some(rule.type_value.as_str()) {
             continue;
@@ -225,77 +326,159 @@ fn read_signals(request: &HttpRequest, rule: &SignalRule, signals: &mut Vec<(f64
             }
         }
     }
-}
-
-fn wanted(exchange: &HttpExchange, options: &Options) -> bool {
-    let host = &exchange.request.host;
-    if options.hosts.is_empty() {
-        !host.eq_ignore_ascii_case(&options.rule.signal_host)
-    } else {
-        options.hosts.iter().any(|allowed| allowed.eq_ignore_ascii_case(host))
-    }
-}
-
-pub fn build<'a>(
-    exchanges: impl IntoIterator<Item = &'a HttpExchange>,
-    options: &Options,
-    generated_at: u64,
-) -> ScreenMap {
-    let mut signals = Vec::new();
-    let mut requests = Vec::new();
-    for exchange in exchanges {
-        if is_signal(&exchange.request, &options.rule) {
-            read_signals(&exchange.request, &options.rule, &mut signals);
-        } else if wanted(exchange, options) {
-            requests.push(exchange);
-        }
-    }
-    signals.sort_by(|a, b| a.0.total_cmp(&b.0));
-
-    let mut map = Accumulator::default();
-    let mut previous: Option<&str> = None;
-    for (_, name) in &signals {
-        if previous == Some(name.as_str()) {
-            continue;
-        }
-        map.screens.entry(name.clone()).or_default().visits += 1;
-        if let Some(from) = previous {
-            map.transitions.entry((from.to_string(), name.clone())).or_default().0 += 1;
-        }
-        previous = Some(name);
-    }
-
-    for exchange in requests {
-        let seen = signals.partition_point(|(time, _)| *time <= exchange.request.started_at);
-        let Some((_, name)) = seen.checked_sub(1).map(|i| &signals[i]) else { continue };
-        let method = exchange.request.method.to_ascii_uppercase();
-        if method.is_empty() || method.len() > 16 || !method.bytes().all(|b| b.is_ascii_uppercase()) {
-            continue;
-        }
-        let screen = map.screens.entry(name.clone()).or_default();
-        let (statuses, count) = screen.calls.entry((normalize_path(&exchange.request.path), method)).or_default();
-        *count += 1;
-        statuses.extend(exchange.response.as_ref().map(|r| r.status).filter(|s| (100..=999).contains(s)));
-    }
-    map.finish(options.app.clone(), generated_at)
+    signals
 }
 
 pub fn latest_screen(request: &HttpRequest, rule: &SignalRule) -> Option<String> {
-    if !is_signal(request, rule) {
-        return None;
+    signals(request, rule).into_iter().max_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, name)| name)
+}
+
+fn millis(time: f64) -> u64 {
+    time.max(0.0) as u64
+}
+
+pub fn observe(events: &[Event], app: &str, session: &SessionInfo) -> ScreenMap {
+    let mut ordered: Vec<&Event> = events.iter().collect();
+    ordered.sort_by(|a, b| a.time().total_cmp(&b.time()).then(a.rank().cmp(&b.rank())));
+
+    let mut map = Accumulator::default();
+    let mut current: Option<String> = None;
+    let mut last_signal = 0.0;
+    let mut tapped_since_signal = false;
+    let mut last_tap: Option<(f64, String)> = None;
+    for event in ordered {
+        match event {
+            Event::Screen { time, name } => {
+                if current.as_deref() != Some(name.as_str()) {
+                    map.screens.entry(name.clone()).or_default().visits += 1;
+                    if let Some(from) = &current {
+                        if time - last_signal <= GAP_MS || tapped_since_signal {
+                            let transition = map.transitions.entry((from.clone(), name.clone())).or_default();
+                            transition.count += 1;
+                            if let Some((_, element)) = last_tap.as_ref().filter(|(at, _)| time - at <= VIA_WINDOW_MS) {
+                                *transition.via.entry(element.clone()).or_default() += 1;
+                            }
+                        }
+                    }
+                    current = Some(name.clone());
+                    last_tap = None;
+                }
+                map.seen(name, millis(*time));
+                last_signal = *time;
+                tapped_since_signal = false;
+            }
+            Event::Tap { time, element } => {
+                let Some(screen) = current.as_ref().and_then(|name| map.screens.get_mut(name)) else { continue };
+                let held = screen.elements.entry((element.kind, element.id.clone())).or_default();
+                held.taps += 1;
+                held.bounds = Some(element.bounds);
+                last_tap = Some((*time, element.id.clone()));
+                tapped_since_signal = true;
+            }
+            Event::Snapshot { elements, .. } => {
+                let Some(screen) = current.as_ref().and_then(|name| map.screens.get_mut(name)) else { continue };
+                for element in elements {
+                    let held = screen.elements.entry((element.kind, element.id.clone())).or_default();
+                    held.bounds = Some(element.bounds);
+                }
+            }
+        }
     }
-    let mut signals = Vec::new();
-    read_signals(request, rule, &mut signals);
-    signals.into_iter().max_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, name)| name)
+
+    let new_screens = map.screens.values().filter(|s| s.visits > 0).count() as u64;
+    let new_taps = map.screens.values().flat_map(|s| s.elements.values()).filter(|e| e.taps > 0).count() as u64;
+    map.sessions.insert(
+        session.id,
+        Session {
+            id: session.id,
+            started_at: session.id,
+            ended_at: session.ended_at,
+            device: session.device.clone(),
+            new_screens,
+            new_taps,
+        },
+    );
+    map.finish(app.to_string(), session.ended_at)
+}
+
+fn is_new_screen(base: &ScreenMap, screen: &Screen) -> bool {
+    screen.visits > 0 && !base.screens.iter().any(|b| b.name == screen.name && b.visits > 0)
+}
+
+fn is_new_tap(base: &ScreenMap, screen: &Screen, element: &Element) -> bool {
+    element.taps > 0
+        && !base.screens.iter().filter(|b| b.name == screen.name).any(|b| {
+            b.elements.iter().any(|e| e.id == element.id && e.kind == element.kind && e.taps > 0)
+        })
+}
+
+pub fn add(base: ScreenMap, mut session: ScreenMap) -> ScreenMap {
+    let new_screens = session.screens.iter().filter(|s| is_new_screen(&base, s)).count() as u64;
+    let new_taps = session
+        .screens
+        .iter()
+        .map(|s| s.elements.iter().filter(|e| is_new_tap(&base, s, e)).count() as u64)
+        .sum();
+    for row in &mut session.sessions {
+        row.new_screens = new_screens;
+        row.new_taps = new_taps;
+    }
+    let app = if session.app.is_empty() { base.app.clone() } else { session.app.clone() };
+    let generated_at = base.generated_at.max(session.generated_at);
+    let mut map = Accumulator::default();
+    map.absorb(base, true);
+    map.absorb(session, true);
+    map.finish(app, generated_at)
 }
 
 pub fn merge(previous: ScreenMap, next: ScreenMap) -> ScreenMap {
     let app = if next.app.is_empty() { previous.app.clone() } else { next.app.clone() };
     let generated_at = next.generated_at;
     let mut map = Accumulator::default();
-    map.absorb(previous);
-    map.absorb(next);
+    map.absorb(previous, false);
+    map.absorb(next, false);
     map.finish(app, generated_at)
+}
+
+pub fn steps(map: &ScreenMap) -> BTreeMap<String, Vec<String>> {
+    let launch = if map.app.is_empty() { "launch app".to_string() } else { format!("launch {}", map.app) };
+    let seen: Vec<&Transition> = map.transitions.iter().filter(|t| t.count > 0).collect();
+    let mut result = BTreeMap::new();
+    let seen_screens: Vec<&Screen> = map.screens.iter().filter(|s| s.first_seen > 0).collect();
+    let roots: Vec<&Screen> = seen_screens
+        .iter()
+        .copied()
+        .filter(|s| !seen.iter().any(|t| t.to == s.name && t.from != s.name))
+        .collect();
+    let pool = if roots.is_empty() { seen_screens } else { roots };
+    let Some(entry) = pool
+        .into_iter()
+        .min_by(|a, b| a.first_seen.cmp(&b.first_seen).then_with(|| a.name.cmp(&b.name)))
+    else {
+        return result;
+    };
+
+    result.insert(entry.name.clone(), vec![launch]);
+    let mut queue = VecDeque::from([entry.name.clone()]);
+    while let Some(from) = queue.pop_front() {
+        let path = result[&from].clone();
+        for transition in seen.iter().filter(|t| t.from == from) {
+            if result.contains_key(&transition.to) {
+                continue;
+            }
+            let step = transition
+                .via
+                .iter()
+                .max_by(|a, b| a.count.cmp(&b.count).then_with(|| b.element.cmp(&a.element)))
+                .map(|via| format!("tap {}", via.element))
+                .unwrap_or_else(|| format!("wait {}", transition.to));
+            let mut next = path.clone();
+            next.push(step);
+            result.insert(transition.to.clone(), next);
+            queue.push_back(transition.to.clone());
+        }
+    }
+    result
 }
 
 fn screenmap_path(path: &Path) -> PathBuf {
@@ -319,6 +502,19 @@ fn read_existing(path: &Path) -> Result<Option<ScreenMap>, SaveError> {
     Ok(Some(map))
 }
 
+fn write_atomic(path: &Path, map: &ScreenMap) -> Result<(), SaveError> {
+    let io = |e| SaveError::Io(path.into(), e);
+    let mut body = serde_json::to_string_pretty(map).map_err(|e| io(e.into()))?;
+    body.push('\n');
+    let temporary = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    std::fs::write(&temporary, body)
+        .and_then(|()| std::fs::rename(&temporary, path))
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&temporary);
+            io(e)
+        })
+}
+
 pub fn save(path: &Path, map: ScreenMap) -> Result<Saved, SaveError> {
     let path = screenmap_path(path);
     let map = match read_existing(&path)? {
@@ -333,16 +529,7 @@ pub fn save(path: &Path, map: ScreenMap) -> Result<Saved, SaveError> {
         }
         None => map,
     };
-    let io = |e| SaveError::Io(path.clone(), e);
-    let mut body = serde_json::to_string_pretty(&map).map_err(|e| io(e.into()))?;
-    body.push('\n');
-    let temporary = path.with_extension(format!("json.{}.tmp", std::process::id()));
-    std::fs::write(&temporary, body)
-        .and_then(|()| std::fs::rename(&temporary, &path))
-        .map_err(|e| {
-            let _ = std::fs::remove_file(&temporary);
-            io(e)
-        })?;
+    write_atomic(&path, &map)?;
     Ok(Saved { path, map })
 }
 

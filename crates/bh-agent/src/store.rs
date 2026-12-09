@@ -2,6 +2,7 @@ use bh_core::types::{HttpExchange, Timing, TrafficEvent};
 use bh_console::LogLine;
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, VecDeque};
+use std::path::PathBuf;
 use std::sync::Mutex;
 
 pub struct AgentLimits {
@@ -176,17 +177,131 @@ struct SourceRead {
     result: Result<bh_screenmap::ScreenMap, String>,
 }
 
+const EVENT_CAP: usize = 50_000;
+const EVENT_SLACK: usize = 500;
+const MAX_SESSION_ROWS: usize = 20;
+
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScreenMapStatus {
     pub map: bh_screenmap::ScreenMap,
     pub project_error: Option<String>,
+    pub steps: std::collections::BTreeMap<String, Vec<String>>,
+    pub live: bool,
+    pub session_started_at: Option<u64>,
+    pub tap_error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppSummary {
+    pub app: String,
+    pub screens: usize,
+    pub transitions: usize,
+    pub elements: usize,
+    pub sessions: usize,
+    pub last_seen: u64,
+    pub live: bool,
+    pub shots: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionRow {
+    pub app: String,
+    pub id: u64,
+    pub started_at: u64,
+    pub ended_at: u64,
+    pub device: String,
+    pub new_screens: u64,
+    pub new_taps: u64,
+}
+
+struct ScreenSession {
+    id: u64,
+    device: String,
+    package: Option<String>,
+    events: Vec<bh_screenmap::Event>,
+    base: Option<bh_screenmap::ScreenMap>,
+    base_loaded: bool,
+    dirty: bool,
+    fixed_app: Option<String>,
+}
+
+#[derive(Default)]
+struct ScreenState {
+    session: Option<ScreenSession>,
+    noted: Option<String>,
+    clock: f64,
+    tap_error: Option<String>,
+}
+
+fn resolve_app(state: &ScreenState, configured: String, focus: Option<String>) -> String {
+    if let Some(app) = state.session.as_ref().and_then(|s| s.fixed_app.clone()) {
+        return app;
+    }
+    let package = state.session.as_ref().and_then(|s| s.package.clone());
+    [Some(configured), package, focus, state.noted.clone()]
+        .into_iter()
+        .flatten()
+        .find(|app| !app.is_empty())
+        .unwrap_or_default()
+}
+
+fn trim_events(events: &mut Vec<bh_screenmap::Event>) {
+    let mut excess = events.len().saturating_sub(EVENT_CAP);
+    if excess == 0 {
+        return;
+    }
+    events.retain(|event| {
+        if excess > 0 && matches!(event, bh_screenmap::Event::Snapshot { .. }) {
+            excess -= 1;
+            false
+        } else {
+            true
+        }
+    });
+    if excess > 0 {
+        events.drain(..excess);
+    }
+}
+
+fn empty_map(app: &str) -> bh_screenmap::ScreenMap {
+    bh_screenmap::ScreenMap {
+        version: 2,
+        app: app.to_string(),
+        generated_at: now_ms(),
+        screens: Vec::new(),
+        transitions: Vec::new(),
+        sessions: Vec::new(),
+    }
+}
+
+fn load_base(session: &mut ScreenSession, dir: Option<&std::path::Path>, app: &str) {
+    if session.base_loaded {
+        return;
+    }
+    session.base_loaded = true;
+    session.base = dir.and_then(|dir| bh_screenmap::persist::load(dir, app).ok().flatten());
+}
+
+fn live_map(session: &ScreenSession, app: &str) -> bh_screenmap::ScreenMap {
+    let info = bh_screenmap::SessionInfo {
+        id: session.id,
+        ended_at: now_ms(),
+        device: session.device.clone(),
+    };
+    let observed = bh_screenmap::observe(&session.events, app, &info);
+    let base = session.base.clone().unwrap_or_else(|| empty_map(app));
+    bh_screenmap::add(base, observed)
 }
 
 pub struct AgentStore {
     screenmap_options: Mutex<ScreenmapOptions>,
     request_hook: Mutex<Option<RequestHook>>,
     screenmap_source: Mutex<Option<SourceRead>>,
+    screenmap_dir: Mutex<Option<PathBuf>>,
+    screenmap_state: Mutex<ScreenState>,
     pub limits: AgentLimits,
     focus: Mutex<Focus>,
     exchanges: Mutex<VecDeque<HttpExchange>>,
@@ -205,6 +320,8 @@ impl AgentStore {
             screenmap_options: Mutex::new(Box::new(bh_screenmap::Options::default)),
             request_hook: Mutex::new(None),
             screenmap_source: Mutex::new(None),
+            screenmap_dir: Mutex::new(None),
+            screenmap_state: Mutex::new(ScreenState::default()),
             limits,
             focus: Mutex::new(Focus::default()),
             exchanges: Mutex::new(VecDeque::new()),
@@ -229,26 +346,268 @@ impl AgentStore {
         *self.request_hook.lock().unwrap() = Some(Box::new(hook));
     }
 
-    pub fn screenmap(&self) -> bh_screenmap::ScreenMap {
-        self.screenmap_status().map
+    pub fn set_screenmap_dir(&self, dir: PathBuf) {
+        *self.screenmap_dir.lock().unwrap() = Some(dir);
     }
 
-    pub fn screenmap_status(&self) -> ScreenMapStatus {
-        let mut options = (self.screenmap_options.lock().unwrap())();
-        if options.app.is_empty() {
-            options.app = self.focus_app().unwrap_or_default();
+    pub fn screenmap_screens_dir(&self, app: &str) -> Option<PathBuf> {
+        let maps = self.screenmap_dir.lock().unwrap().clone()?;
+        let screens = maps.parent()?.join("screens");
+        bh_screenmap::screens::screen_file(&screens, app, "").parent().map(PathBuf::from)
+    }
+
+    pub fn screenmap_begin(&self, device: &str, package: Option<String>) {
+        self.screenmap_flush();
+        let mut state = self.screenmap_state.lock().unwrap();
+        state.session = Some(ScreenSession {
+            id: now_ms(),
+            device: device.to_string(),
+            package: package.filter(|p| !p.is_empty()),
+            events: Vec::new(),
+            base: None,
+            base_loaded: false,
+            dirty: false,
+            fixed_app: None,
+        });
+        state.noted = None;
+        state.tap_error = None;
+    }
+
+    pub fn screenmap_end(&self) {
+        self.screenmap_flush();
+        self.screenmap_state.lock().unwrap().session = None;
+    }
+
+    pub fn screenmap_push(&self, event: bh_screenmap::Event) {
+        let mut state = self.screenmap_state.lock().unwrap();
+        if let Some(session) = state.session.as_mut() {
+            session.events.push(event);
+            session.dirty = true;
+            if session.events.len() > EVENT_CAP + EVENT_SLACK {
+                trim_events(&mut session.events);
+            }
         }
-        let declared = options.project.as_deref().filter(|p| !p.is_empty()).map(|p| self.declared(p));
-        let exchanges = self.exchanges.lock().unwrap();
-        let observed = bh_screenmap::build(exchanges.iter(), &options, now_ms());
-        match declared {
-            Some(Ok(declared)) => ScreenMapStatus {
-                map: bh_screenmap::merge(declared, observed),
-                project_error: None,
+    }
+
+    pub fn screenmap_note_package(&self, package: &str) {
+        let mut state = self.screenmap_state.lock().unwrap();
+        let in_app = state.session.as_ref().is_some_and(|session| {
+            session.events.iter().any(|event| matches!(event, bh_screenmap::Event::Screen { .. }))
+        });
+        if in_app && !package.is_empty() {
+            state.noted = Some(package.to_string());
+        }
+    }
+
+    pub fn screenmap_set_clock(&self, device_minus_host_ms: f64) {
+        self.screenmap_state.lock().unwrap().clock = device_minus_host_ms;
+    }
+
+    pub fn screenmap_clock(&self) -> f64 {
+        self.screenmap_state.lock().unwrap().clock
+    }
+
+    pub fn screenmap_set_tap_error(&self, error: Option<String>) {
+        self.screenmap_state.lock().unwrap().tap_error = error;
+    }
+
+    pub fn screenmap_app(&self) -> String {
+        let configured = (self.screenmap_options.lock().unwrap())().app;
+        let focus = self.focus_app();
+        let state = self.screenmap_state.lock().unwrap();
+        resolve_app(&state, configured, focus)
+    }
+
+    pub fn screenmap_flush(&self) {
+        let dir = self.screenmap_dir.lock().unwrap().clone();
+        let configured = (self.screenmap_options.lock().unwrap())().app;
+        let focus = self.focus_app();
+        let mut state = self.screenmap_state.lock().unwrap();
+        let app = resolve_app(&state, configured, focus);
+        let Some(session) = state.session.as_mut() else { return };
+        if !session.dirty || app.is_empty() {
+            return;
+        }
+        session.fixed_app = Some(app.clone());
+        let Some(dir) = dir else {
+            session.dirty = false;
+            return;
+        };
+        trim_events(&mut session.events);
+        load_base(session, Some(&dir), &app);
+        let merged = live_map(session, &app);
+        if bh_screenmap::persist::store(&dir, &merged).is_ok() {
+            session.dirty = false;
+        }
+    }
+
+    pub fn screenmap(&self) -> bh_screenmap::ScreenMap {
+        self.screenmap_status(None).map
+    }
+
+    pub fn screenmap_status(&self, app: Option<&str>) -> ScreenMapStatus {
+        let options = (self.screenmap_options.lock().unwrap())();
+        let focus = self.focus_app();
+        let dir = self.screenmap_dir.lock().unwrap().clone();
+        let mut state = self.screenmap_state.lock().unwrap();
+        let current = resolve_app(&state, options.app.clone(), focus);
+        let live_app = state.session.is_some().then(|| current.clone());
+        let (tap_error, session_started_at) =
+            (state.tap_error.clone(), state.session.as_ref().map(|s| s.id));
+        let target = match app {
+            Some(app) => app.to_string(),
+            None => match &live_app {
+                Some(live) => live.clone(),
+                None => dir
+                    .as_deref()
+                    .and_then(|dir| {
+                        bh_screenmap::persist::list(dir).into_iter().max_by_key(|m| m.generated_at)
+                    })
+                    .map(|m| m.app)
+                    .unwrap_or_else(|| current.clone()),
             },
-            Some(Err(error)) => ScreenMapStatus { map: observed, project_error: Some(error) },
-            None => ScreenMapStatus { map: observed, project_error: None },
+        };
+        let is_live = live_app.as_deref() == Some(target.as_str());
+        let map = match state.session.as_mut().filter(|_| is_live) {
+            Some(session) => {
+                load_base(session, dir.as_deref(), &target);
+                live_map(session, &target)
+            }
+            None => dir
+                .as_deref()
+                .and_then(|dir| bh_screenmap::persist::load(dir, &target).ok().flatten())
+                .unwrap_or_else(|| empty_map(&target)),
+        };
+        drop(state);
+        let configured = !options.app.is_empty() && options.app == target;
+        let declared = options
+            .project
+            .as_deref()
+            .filter(|p| !p.is_empty())
+            .filter(|_| is_live || configured)
+            .map(|p| self.declared(p));
+        let (map, project_error) = match declared {
+            Some(Ok(declared)) => (bh_screenmap::merge(declared, map), None),
+            Some(Err(error)) => (map, Some(error)),
+            None => (map, None),
+        };
+        let steps = bh_screenmap::steps(&map);
+        ScreenMapStatus {
+            map,
+            project_error,
+            steps,
+            live: is_live,
+            session_started_at: session_started_at.filter(|_| is_live),
+            tap_error: tap_error.filter(|_| is_live),
         }
+    }
+
+    pub fn screenmap_apps(&self) -> (Vec<AppSummary>, Vec<SessionRow>) {
+        let options = (self.screenmap_options.lock().unwrap())();
+        let focus = self.focus_app();
+        let dir = self.screenmap_dir.lock().unwrap().clone();
+        let mut maps = dir.as_deref().map(bh_screenmap::persist::list).unwrap_or_default();
+        let mut state = self.screenmap_state.lock().unwrap();
+        let current = resolve_app(&state, options.app, focus);
+        let mut live_app = None;
+        if let Some(session) = state.session.as_mut() {
+            if !current.is_empty() {
+                load_base(session, dir.as_deref(), &current);
+                let live = live_map(session, &current);
+                maps.retain(|m| m.app != current);
+                maps.push(live);
+                live_app = Some(current);
+            }
+        }
+        drop(state);
+        let mut apps = Vec::new();
+        let mut rows = Vec::new();
+        for map in &maps {
+            apps.push(AppSummary {
+                app: map.app.clone(),
+                screens: map.screens.iter().filter(|s| s.visits > 0).count(),
+                transitions: map.transitions.iter().filter(|t| t.count > 0).count(),
+                elements: map.screens.iter().flat_map(|s| &s.elements).filter(|e| e.taps > 0).count(),
+                sessions: map.sessions.len(),
+                last_seen: map.screens.iter().map(|s| s.last_seen).max().unwrap_or(0),
+                live: live_app.as_deref() == Some(map.app.as_str()),
+                shots: Vec::new(),
+            });
+            rows.extend(map.sessions.iter().map(|s| SessionRow {
+                app: map.app.clone(),
+                id: s.id,
+                started_at: s.started_at,
+                ended_at: s.ended_at,
+                device: s.device.clone(),
+                new_screens: s.new_screens,
+                new_taps: s.new_taps,
+            }));
+        }
+        apps.sort_by(|a, b| b.live.cmp(&a.live).then(b.last_seen.cmp(&a.last_seen)).then(a.app.cmp(&b.app)));
+        rows.sort_by(|a, b| b.started_at.cmp(&a.started_at).then(a.app.cmp(&b.app)));
+        rows.truncate(MAX_SESSION_ROWS);
+        (apps, rows)
+    }
+
+    pub fn screenmap_reset(&self, app: &str) -> Result<(), String> {
+        if let Some(dir) = self.screenmap_dir.lock().unwrap().clone() {
+            bh_screenmap::persist::remove(&dir, app).map_err(|e| e.to_string())?;
+        }
+        let configured = (self.screenmap_options.lock().unwrap())().app;
+        let focus = self.focus_app();
+        let mut state = self.screenmap_state.lock().unwrap();
+        let current = resolve_app(&state, configured, focus);
+        if current == app {
+            if let Some(session) = state.session.as_mut() {
+                session.events.clear();
+                session.base = None;
+                session.base_loaded = true;
+                session.dirty = false;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn screenmap_requests(&self, app: &str, screen: &str) -> Vec<u64> {
+        let rule = (self.screenmap_options.lock().unwrap())().rule;
+        let current = self.screenmap_app();
+        let (windows, clock) = {
+            let state = self.screenmap_state.lock().unwrap();
+            let Some(session) = state.session.as_ref() else { return Vec::new() };
+            if current.is_empty() || current != app {
+                return Vec::new();
+            }
+            let mut marks: Vec<(f64, &str)> = session
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    bh_screenmap::Event::Screen { time, name } => Some((*time, name.as_str())),
+                    _ => None,
+                })
+                .collect();
+            marks.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let windows: Vec<(f64, f64)> = marks
+                .iter()
+                .enumerate()
+                .filter(|(_, (_, name))| *name == screen)
+                .map(|(i, (time, _))| (*time, marks.get(i + 1).map(|next| next.0).unwrap_or(f64::INFINITY)))
+                .collect();
+            (windows, state.clock)
+        };
+        if windows.is_empty() {
+            return Vec::new();
+        }
+        self.exchanges
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|ex| bh_screenmap::signals(&ex.request, &rule).is_empty())
+            .filter(|ex| {
+                let at = ex.request.started_at + clock;
+                windows.iter().any(|(from, to)| at >= *from && at < *to)
+            })
+            .map(|ex| ex.id)
+            .collect()
     }
 
     fn declared(&self, project: &str) -> Result<bh_screenmap::ScreenMap, String> {
@@ -412,6 +771,16 @@ impl AgentStore {
         self.pinned_logs.lock().unwrap().clear();
     }
 
+    fn record_signals(&self, request: &bh_core::types::HttpRequest) {
+        if self.screenmap_state.lock().unwrap().session.is_none() {
+            return;
+        }
+        let rule = (self.screenmap_options.lock().unwrap())().rule;
+        for (time, name) in bh_screenmap::signals(request, &rule) {
+            self.screenmap_push(bh_screenmap::Event::Screen { time, name });
+        }
+    }
+
     pub fn ingest_traffic(&self, ev: &TrafficEvent) {
         match ev {
             TrafficEvent::ExchangeStarted { id, request } => {
@@ -436,6 +805,7 @@ impl AgentStore {
                 if let Some(hook) = self.request_hook.lock().unwrap().as_ref() {
                     hook(request);
                 }
+                self.record_signals(request);
             }
             TrafficEvent::ExchangeCompleted { id, response, timing, protocol } => {
                 let mut q = self.exchanges.lock().unwrap();
@@ -698,10 +1068,11 @@ mod tests {
         let s = AgentStore::new(AgentLimits::default());
         let project = root.display().to_string();
         s.set_screenmap_options(move || bh_screenmap::Options {
+            app: "com.app".into(),
             project: Some(project.clone()),
             ..Default::default()
         });
-        let status = s.screenmap_status();
+        let status = s.screenmap_status(None);
         assert_eq!(status.project_error, None);
         assert_eq!(status.map.screens[0].name, "Declared");
         assert_eq!(status.map.screens[0].navigator.as_deref(), Some("Nav"));
@@ -714,14 +1085,396 @@ mod tests {
     fn screenmap_reports_an_unreadable_project_and_keeps_the_traffic_map() {
         let s = AgentStore::new(AgentLimits::default());
         s.set_screenmap_options(|| bh_screenmap::Options {
+            app: "com.app".into(),
             project: Some("/definitely/not/here".into()),
             ..Default::default()
         });
-        let status = s.screenmap_status();
+        let status = s.screenmap_status(None);
         assert!(status.project_error.unwrap().contains("/definitely/not/here"));
         assert!(status.map.screens.is_empty());
-        let json = serde_json::to_value(s.screenmap_status()).unwrap();
+        let json = serde_json::to_value(s.screenmap_status(None)).unwrap();
         assert!(json["projectError"].is_string());
+    }
+
+    fn scratch(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("bh-agent-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn signal(id: u64, screen: &str, at: f64) -> TrafficEvent {
+        let body = format!(
+            r#"{{"events":[{{"event_type":"screen_viewed","event_properties":{{"title":"{screen}"}},"time":{at}}}]}}"#
+        );
+        TrafficEvent::ExchangeStarted {
+            id,
+            request: HttpRequest {
+                method: "POST".into(),
+                url: "https://api2.amplitude.com/2/httpapi".into(),
+                host: "api2.amplitude.com".into(),
+                path: "/2/httpapi".into(),
+                headers: vec![],
+                body: Some(BodyCapture::from_bytes(body.as_bytes(), None, 4096)),
+                started_at: at,
+                routed: None,
+            },
+        }
+    }
+
+    fn element(id: &str) -> bh_screenmap::Seen {
+        bh_screenmap::Seen { id: id.into(), kind: bh_screenmap::Kind::TestId, bounds: [0.1, 0.1, 0.2, 0.1] }
+    }
+
+    fn named(app: &str) -> AgentStore {
+        let s = AgentStore::new(AgentLimits::default());
+        let app = app.to_string();
+        s.set_screenmap_options(move || bh_screenmap::Options { app: app.clone(), ..Default::default() });
+        s
+    }
+
+    fn visits(map: &bh_screenmap::ScreenMap, name: &str) -> u64 {
+        map.screens.iter().find(|s| s.name == name).map(|s| s.visits).unwrap_or(0)
+    }
+
+    #[test]
+    fn signals_during_a_session_become_screens() {
+        let s = named("com.app");
+        s.screenmap_begin("emulator-5554", None);
+        s.ingest_traffic(&signal(1, "HOME", 1000.0));
+        s.ingest_traffic(&signal(2, "CART", 2000.0));
+        let status = s.screenmap_status(None);
+        assert!(status.live);
+        assert_eq!(status.session_started_at, s.screenmap_status(None).session_started_at);
+        assert_eq!(visits(&status.map, "HOME"), 1);
+        assert_eq!(visits(&status.map, "CART"), 1);
+        assert_eq!(status.map.transitions.len(), 1);
+        assert_eq!(status.map.sessions[0].device, "emulator-5554");
+        assert!(status.steps.contains_key("CART"));
+    }
+
+    #[test]
+    fn nothing_is_recorded_without_a_session() {
+        let dir = scratch("nosession");
+        let s = named("com.app");
+        s.set_screenmap_dir(dir.clone());
+        s.ingest_traffic(&signal(1, "HOME", 1000.0));
+        s.screenmap_push(bh_screenmap::Event::Screen { time: 1.0, name: "X".into() });
+        s.screenmap_flush();
+        let status = s.screenmap_status(None);
+        assert!(!status.live);
+        assert!(status.map.screens.is_empty());
+        assert!(!dir.exists());
+        s.screenmap_begin("d", None);
+        s.screenmap_end();
+        s.ingest_traffic(&signal(2, "HOME", 2000.0));
+        assert!(s.screenmap_status(None).map.screens.is_empty());
+    }
+
+    #[test]
+    fn two_sessions_add_up_on_disk_and_in_the_status() {
+        let dir = scratch("twosessions");
+        let s = named("com.app");
+        s.set_screenmap_dir(dir.clone());
+        s.screenmap_begin("emu", None);
+        s.ingest_traffic(&signal(1, "HOME", 1000.0));
+        s.screenmap_end();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        s.screenmap_begin("emu", None);
+        s.ingest_traffic(&signal(2, "HOME", 5000.0));
+        let live = s.screenmap_status(None);
+        assert_eq!(visits(&live.map, "HOME"), 2);
+        assert_eq!(live.map.sessions.len(), 2);
+        s.screenmap_end();
+        let stored = bh_screenmap::persist::load(&dir, "com.app").unwrap().unwrap();
+        assert_eq!(visits(&stored, "HOME"), 2);
+        assert_eq!(stored.sessions.len(), 2);
+        let after = s.screenmap_status(None);
+        assert!(!after.live);
+        assert_eq!(visits(&after.map, "HOME"), 2);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn flushing_twice_changes_nothing() {
+        let dir = scratch("flushtwice");
+        let s = named("com.app");
+        s.set_screenmap_dir(dir.clone());
+        s.screenmap_begin("emu", None);
+        s.ingest_traffic(&signal(1, "HOME", 1000.0));
+        s.screenmap_flush();
+        let first = bh_screenmap::persist::load(&dir, "com.app").unwrap().unwrap();
+        s.screenmap_flush();
+        s.screenmap_push(bh_screenmap::Event::Screen { time: 2000.0, name: "CART".into() });
+        s.screenmap_flush();
+        s.screenmap_flush();
+        let second = bh_screenmap::persist::load(&dir, "com.app").unwrap().unwrap();
+        assert_eq!(visits(&first, "HOME"), 1);
+        assert_eq!(visits(&second, "HOME"), 1);
+        assert_eq!(visits(&second, "CART"), 1);
+        assert_eq!(second.sessions.len(), 1);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn app_identity_follows_the_documented_order_and_sticks_after_a_flush() {
+        let configured = named("com.configured");
+        configured.set_focus_app(Some("com.focus".into()));
+        configured.screenmap_begin("d", Some("com.package".into()));
+        assert_eq!(configured.screenmap_app(), "com.configured");
+
+        let s = named("");
+        s.set_focus_app(Some("com.focus".into()));
+        s.screenmap_begin("d", Some("com.package".into()));
+        assert_eq!(s.screenmap_app(), "com.package");
+
+        let s = named("");
+        s.set_focus_app(Some("com.focus".into()));
+        s.screenmap_begin("d", None);
+        assert_eq!(s.screenmap_app(), "com.focus");
+
+        let s = named("");
+        s.screenmap_begin("d", None);
+        assert_eq!(s.screenmap_app(), "");
+        s.screenmap_note_package("com.launcher");
+        assert_eq!(s.screenmap_app(), "");
+        s.ingest_traffic(&signal(1, "HOME", 1.0));
+        s.screenmap_note_package("com.noted");
+        assert_eq!(s.screenmap_app(), "com.noted");
+        s.screenmap_flush();
+        s.set_focus_app(Some("com.other".into()));
+        s.screenmap_note_package("com.later");
+        assert_eq!(s.screenmap_app(), "com.noted");
+        assert_eq!(s.screenmap_status(None).map.app, "com.noted");
+    }
+
+    #[test]
+    fn a_stored_app_that_is_not_live_is_served_from_disk() {
+        let dir = scratch("stored");
+        let s = named("com.live");
+        s.set_screenmap_dir(dir.clone());
+        s.screenmap_begin("d", None);
+        s.ingest_traffic(&signal(1, "HOME", 1000.0));
+        s.screenmap_end();
+        let other = named("com.other");
+        other.set_screenmap_dir(dir.clone());
+        other.screenmap_begin("d", None);
+        other.ingest_traffic(&signal(1, "LOGIN", 1000.0));
+        let status = other.screenmap_status(Some("com.live"));
+        assert!(!status.live);
+        assert_eq!(status.session_started_at, None);
+        assert_eq!(status.map.app, "com.live");
+        assert_eq!(visits(&status.map, "HOME"), 1);
+        assert_eq!(visits(&status.map, "LOGIN"), 0);
+        assert!(other.screenmap_status(None).live);
+        assert_eq!(bh_screenmap::persist::list(&dir).len(), 1);
+        other.screenmap_end();
+        let latest = other.screenmap_status(None);
+        assert_eq!(latest.map.app, "com.other");
+        let empty = other.screenmap_status(Some("com.unknown"));
+        assert_eq!(empty.map.version, 2);
+        assert!(empty.map.screens.is_empty());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn apps_and_session_rows_are_listed_newest_first() {
+        let dir = scratch("apps");
+        let s = named("com.one");
+        s.set_screenmap_dir(dir.clone());
+        s.screenmap_begin("d1", None);
+        s.ingest_traffic(&signal(1, "HOME", 1000.0));
+        s.screenmap_push(bh_screenmap::Event::Snapshot { time: 1100.0, elements: vec![element("a")] });
+        s.screenmap_push(bh_screenmap::Event::Tap { time: 1200.0, element: element("a") });
+        s.ingest_traffic(&signal(2, "CART", 1500.0));
+        s.screenmap_end();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let t = named("com.two");
+        t.set_screenmap_dir(dir.clone());
+        t.screenmap_begin("d2", None);
+        t.ingest_traffic(&signal(3, "LOGIN", 9000.0));
+        let (apps, rows) = t.screenmap_apps();
+        assert_eq!(apps.len(), 2);
+        let one = apps.iter().find(|a| a.app == "com.one").unwrap();
+        assert_eq!((one.screens, one.transitions, one.elements, one.sessions), (2, 1, 1, 1));
+        assert!(!one.live);
+        assert!(one.shots.is_empty());
+        let two = apps.iter().find(|a| a.app == "com.two").unwrap();
+        assert!(two.live);
+        assert_eq!(two.screens, 1);
+        assert_eq!(rows.len(), 2);
+        assert_eq!((rows[0].app.as_str(), rows[0].device.as_str()), ("com.two", "d2"));
+        assert_eq!(rows[1].app, "com.one");
+        assert_eq!(rows[1].new_taps, 1);
+        assert!(rows[0].started_at >= rows[1].started_at);
+        let json = serde_json::to_value(&rows[0]).unwrap();
+        assert!(json["startedAt"].is_u64() && json["newScreens"].is_u64());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn reset_removes_the_file_and_clears_a_live_session() {
+        let dir = scratch("reset");
+        let s = named("com.app");
+        s.set_screenmap_dir(dir.clone());
+        s.screenmap_begin("d", None);
+        s.ingest_traffic(&signal(1, "HOME", 1000.0));
+        s.screenmap_flush();
+        assert!(bh_screenmap::persist::map_file(&dir, "com.app").exists());
+        s.screenmap_reset("com.app").unwrap();
+        assert!(!bh_screenmap::persist::map_file(&dir, "com.app").exists());
+        let status = s.screenmap_status(None);
+        assert!(status.live);
+        assert!(status.map.screens.is_empty());
+        s.ingest_traffic(&signal(2, "CART", 2000.0));
+        s.screenmap_flush();
+        let stored = bh_screenmap::persist::load(&dir, "com.app").unwrap().unwrap();
+        assert_eq!(visits(&stored, "CART"), 1);
+        assert_eq!(visits(&stored, "HOME"), 0);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn plain(id: u64, at: f64) -> TrafficEvent {
+        TrafficEvent::ExchangeStarted {
+            id,
+            request: HttpRequest {
+                method: "GET".into(),
+                url: "https://a.dev/x".into(),
+                host: "a.dev".into(),
+                path: "/x".into(),
+                headers: vec![],
+                body: None,
+                started_at: at,
+                routed: None,
+            },
+        }
+    }
+
+    #[test]
+    fn requests_are_scoped_to_the_visit_window_of_the_screen() {
+        let s = named("com.app");
+        s.screenmap_begin("d", None);
+        s.ingest_traffic(&signal(1, "HOME", 1000.0));
+        s.ingest_traffic(&plain(10, 1500.0));
+        s.ingest_traffic(&plain(11, 1900.0));
+        s.ingest_traffic(&signal(2, "CART", 2000.0));
+        s.ingest_traffic(&plain(12, 2500.0));
+        assert_eq!(s.screenmap_requests("com.app", "HOME"), vec![10, 11]);
+        assert_eq!(s.screenmap_requests("com.app", "CART"), vec![12]);
+        assert!(s.screenmap_requests("com.app", "NOPE").is_empty());
+    }
+
+    #[test]
+    fn two_visits_to_the_same_screen_both_count() {
+        let s = named("com.app");
+        s.screenmap_begin("d", None);
+        s.ingest_traffic(&signal(1, "HOME", 1000.0));
+        s.ingest_traffic(&plain(10, 1100.0));
+        s.ingest_traffic(&signal(2, "CART", 2000.0));
+        s.ingest_traffic(&plain(11, 2100.0));
+        s.ingest_traffic(&signal(3, "HOME", 3000.0));
+        s.ingest_traffic(&plain(12, 3100.0));
+        assert_eq!(s.screenmap_requests("com.app", "HOME"), vec![10, 12]);
+    }
+
+    #[test]
+    fn requests_apply_the_device_clock_offset() {
+        let s = named("com.app");
+        s.screenmap_begin("d", None);
+        s.screenmap_set_clock(500.0);
+        s.ingest_traffic(&signal(1, "HOME", 1000.0));
+        s.ingest_traffic(&signal(2, "CART", 2000.0));
+        s.ingest_traffic(&plain(10, 600.0));
+        s.ingest_traffic(&plain(11, 1600.0));
+        assert_eq!(s.screenmap_requests("com.app", "HOME"), vec![10]);
+        assert_eq!(s.screenmap_requests("com.app", "CART"), vec![11]);
+    }
+
+    #[test]
+    fn requests_exclude_the_signal_requests_themselves() {
+        let s = named("com.app");
+        s.screenmap_begin("d", None);
+        s.ingest_traffic(&signal(1, "HOME", 1000.0));
+        s.ingest_traffic(&plain(10, 1100.0));
+        s.ingest_traffic(&signal(2, "HOME", 1200.0));
+        assert_eq!(s.screenmap_requests("com.app", "HOME"), vec![10]);
+    }
+
+    #[test]
+    fn requests_are_empty_for_other_apps_and_without_a_session() {
+        let s = named("com.app");
+        s.ingest_traffic(&signal(1, "HOME", 1000.0));
+        s.ingest_traffic(&plain(10, 1100.0));
+        assert!(s.screenmap_requests("com.app", "HOME").is_empty());
+        s.screenmap_begin("d", None);
+        s.ingest_traffic(&signal(2, "HOME", 2000.0));
+        s.ingest_traffic(&plain(11, 2100.0));
+        assert!(s.screenmap_requests("com.other", "HOME").is_empty());
+        assert_eq!(s.screenmap_requests("com.app", "HOME"), vec![11]);
+    }
+
+    #[test]
+    fn declared_screens_are_merged_only_into_the_configured_or_live_app() {
+        let root = scratch("declared");
+        let dir = scratch("declared-maps");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("Nav.tsx"), "export const N = () => <S.Screen name=\"Declared\" />;").unwrap();
+        let project = root.display().to_string();
+        let s = AgentStore::new(AgentLimits::default());
+        s.set_screenmap_dir(dir.clone());
+        s.set_screenmap_options(move || bh_screenmap::Options {
+            app: "com.configured".into(),
+            project: Some(project.clone()),
+            ..Default::default()
+        });
+        s.screenmap_begin("d", None);
+        s.ingest_traffic(&signal(1, "HOME", 1000.0));
+        s.screenmap_end();
+        let other = named("com.other");
+        let project = root.display().to_string();
+        other.set_screenmap_dir(dir.clone());
+        other.set_screenmap_options(move || bh_screenmap::Options {
+            app: "com.other".into(),
+            project: Some(project.clone()),
+            ..Default::default()
+        });
+        let configured = other.screenmap_status(Some("com.configured"));
+        assert!(configured.map.screens.iter().all(|s| s.name != "Declared"));
+        other.screenmap_begin("d", None);
+        let live = other.screenmap_status(None);
+        assert!(live.map.screens.iter().any(|s| s.name == "Declared"));
+        let stored = other.screenmap_status(Some("com.configured"));
+        assert!(stored.map.screens.iter().all(|s| s.name != "Declared"));
+        assert_eq!(visits(&stored.map, "HOME"), 1);
+        std::fs::remove_dir_all(&root).ok();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_event_log_drops_the_oldest_snapshots_first() {
+        let mut events: Vec<bh_screenmap::Event> = Vec::new();
+        events.push(bh_screenmap::Event::Screen { time: 0.0, name: "HOME".into() });
+        for at in 1..=(EVENT_CAP + 10) {
+            events.push(bh_screenmap::Event::Snapshot { time: at as f64, elements: vec![] });
+        }
+        trim_events(&mut events);
+        assert_eq!(events.len(), EVENT_CAP);
+        assert!(matches!(events[0], bh_screenmap::Event::Screen { .. }));
+        assert!(matches!(&events[1], bh_screenmap::Event::Snapshot { time, .. } if *time == 12.0));
+    }
+
+    #[test]
+    fn tap_error_and_clock_are_kept_for_the_live_session() {
+        let s = named("com.app");
+        assert_eq!(s.screenmap_clock(), 0.0);
+        s.screenmap_set_clock(-1234.5);
+        assert_eq!(s.screenmap_clock(), -1234.5);
+        s.screenmap_begin("d", None);
+        s.screenmap_set_tap_error(Some("adb: closed".into()));
+        let status = s.screenmap_status(None);
+        assert_eq!(status.tap_error.as_deref(), Some("adb: closed"));
+        let json = serde_json::to_value(&status).unwrap();
+        assert_eq!(json["live"], true);
+        assert!(json["sessionStartedAt"].is_u64());
     }
 
     #[test]
@@ -963,5 +1716,18 @@ mod tests {
         s.agent_conn_open();
         let second = s.connections().last_seen_ms;
         assert!(second >= first);
+    }
+
+    #[test]
+    fn screens_dir_follows_the_maps_dir_and_the_screenshot_folder_name() {
+        let s = AgentStore::new(AgentLimits::default());
+        assert_eq!(s.screenmap_screens_dir("com.a"), None);
+        let root = std::env::temp_dir().join(format!("bh-agent-shots-{}", std::process::id()));
+        s.set_screenmap_dir(root.join("maps"));
+        assert_eq!(
+            s.screenmap_screens_dir("com.a"),
+            Some(root.join("screens").join(bh_screenmap::screens::key("com.a")))
+        );
+        assert_eq!(s.screenmap_screens_dir(""), Some(root.join("screens").join("_")));
     }
 }

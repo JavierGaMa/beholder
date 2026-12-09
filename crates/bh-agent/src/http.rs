@@ -179,7 +179,7 @@ async fn handle(mut stream: TcpStream, store: Arc<AgentStore>, token: String) ->
     let body_text = String::from_utf8_lossy(&body_bytes).into_owned();
     let (status, body) = if !auth_ok {
         (401, json!({ "error": "unauthorized" }))
-    } else if method == "GET" && target.split('?').next() == Some("/screenmap") {
+    } else if method == "GET" && matches!(target.split('?').next(), Some("/screenmap" | "/screenmap/apps")) {
         let store = store.clone();
         tokio::task::spawn_blocking(move || route(&store, &target))
             .await
@@ -262,7 +262,11 @@ fn route(store: &AgentStore, target: &str) -> (u16, Value) {
     match path {
         "/focus" => (200, store.focus()),
         "/metrics" => (200, store.metrics_json()),
-        "/screenmap" => (200, serde_json::to_value(store.screenmap()).unwrap_or(Value::Null)),
+        "/screenmap" => (200, screenmap_json(store, query.get("app").map(|s| s.as_str()))),
+        "/screenmap/apps" => {
+            let (apps, sessions) = store.screenmap_apps();
+            (200, json!({ "apps": apps, "sessions": sessions }))
+        }
         "/snapshots" => (200, store.snapshots_json()),
         p if p.starts_with("/snapshots/") => {
             let id = p.trim_start_matches("/snapshots/");
@@ -313,6 +317,20 @@ fn route(store: &AgentStore, target: &str) -> (u16, Value) {
         }
         _ => (404, json!({ "error": "not_found" })),
     }
+}
+
+fn screenmap_json(store: &AgentStore, app: Option<&str>) -> Value {
+    let status = store.screenmap_status(app);
+    let screenshots = store
+        .screenmap_screens_dir(&status.map.app)
+        .map(|p| Value::String(p.to_string_lossy().into_owned()))
+        .unwrap_or(Value::Null);
+    let mut value = serde_json::to_value(&status.map).unwrap_or(Value::Null);
+    if let Some(object) = value.as_object_mut() {
+        object.insert("steps".into(), serde_json::to_value(&status.steps).unwrap_or(Value::Null));
+        object.insert("screenshots".into(), screenshots);
+    }
+    value
 }
 
 pub fn detail_json(ex: &bh_core::types::HttpExchange, full: bool, max_chars: usize) -> Value {
@@ -671,9 +689,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn screenmap_route_maps_the_captured_traffic() {
+    async fn screenmap_route_maps_the_captured_signals() {
         let store = std::sync::Arc::new(AgentStore::new(AgentLimits::default()));
         store.set_focus_app(Some("com.focus.app".into()));
+        store.screenmap_begin("emulator-5554", None);
         let body = r#"{"events":[{"event_type":"screen_viewed","event_properties":{"title":"HOME"},"time":1}]}"#;
         let request = |path: &str, host: &str, at: f64, body: Option<&str>| HttpRequest {
             method: "GET".into(),
@@ -698,11 +717,11 @@ mod tests {
         let server = serve_with(store.clone(), "127.0.0.1:0", "tok", None).await.unwrap();
         let (status, map) = get(server.port, "tok", "/screenmap").await;
         assert_eq!(status, 200);
-        assert_eq!(map["version"], 1);
+        assert_eq!(map["version"], 2);
         assert_eq!(map["app"], "com.focus.app");
         assert!(map["generatedAt"].as_u64().unwrap() > 0);
         assert_eq!(map["screens"][0]["name"], "HOME");
-        assert_eq!(map["screens"][0]["calls"].as_array().unwrap().len(), 2);
+        assert!(map["screens"][0].get("calls").is_none());
 
         store.set_screenmap_options(|| bh_screenmap::Options {
             app: "com.configured".into(),
@@ -711,8 +730,115 @@ mod tests {
         });
         let (_, map) = get(server.port, "tok", "/screenmap").await;
         assert_eq!(map["app"], "com.configured");
-        assert_eq!(map["screens"][0]["calls"][0]["path"], "/v1/items/{id}");
-        assert_eq!(map["screens"][0]["calls"].as_array().unwrap().len(), 1);
+        assert_eq!(map["screens"][0]["name"], "HOME");
         server.shutdown().await;
+    }
+
+    fn stored_map(app: &str, started: u64) -> bh_screenmap::ScreenMap {
+        serde_json::from_value(json!({
+            "version": 2,
+            "app": app,
+            "generatedAt": started,
+            "screens": [
+                { "name": "HOME", "navigator": null, "visits": 1, "firstSeen": 10, "lastSeen": 10,
+                  "elements": [{ "id": "btn_next", "kind": "testId", "taps": 1, "bounds": null }] },
+                { "name": "DETAIL", "navigator": null, "visits": 1, "firstSeen": 20, "lastSeen": 20, "elements": [] }
+            ],
+            "transitions": [
+                { "from": "HOME", "to": "DETAIL", "count": 1, "declared": false,
+                  "via": [{ "element": "btn_next", "count": 1 }] }
+            ],
+            "sessions": [
+                { "id": started, "startedAt": started, "endedAt": started + 5, "device": "emu",
+                  "newScreens": 2, "newTaps": 1 }
+            ]
+        }))
+        .unwrap()
+    }
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!("bh-agent-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("maps")).unwrap();
+        root
+    }
+
+    #[tokio::test]
+    async fn screenmap_route_serves_a_stored_app_with_steps_and_screenshots() {
+        let root = scratch("sm-app");
+        let store = std::sync::Arc::new(AgentStore::new(AgentLimits::default()));
+        store.set_screenmap_dir(root.join("maps"));
+        bh_screenmap::persist::store(&root.join("maps"), &stored_map("com.stored.app", 100)).unwrap();
+        bh_screenmap::persist::store(&root.join("maps"), &stored_map("com.other", 200)).unwrap();
+        let server = serve_with(store.clone(), "127.0.0.1:0", "tok", None).await.unwrap();
+        let (status, map) = get(server.port, "tok", "/screenmap?app=com.stored.app").await;
+        assert_eq!(status, 200);
+        assert_eq!(map["version"], 2);
+        assert_eq!(map["app"], "com.stored.app");
+        assert_eq!(map["screens"][0]["name"], "HOME");
+        assert_eq!(map["steps"]["DETAIL"][1], "tap btn_next");
+        let expected = root.join("screens").join(bh_screenmap::screens::key("com.stored.app"));
+        assert_eq!(map["screenshots"], expected.to_string_lossy().as_ref());
+        let (_, newest) = get(server.port, "tok", "/screenmap").await;
+        assert_eq!(newest["app"], "com.other");
+        let (_, encoded) = get(server.port, "tok", "/screenmap?app=com%2Estored%2Eapp").await;
+        assert_eq!(encoded["app"], "com.stored.app");
+        server.shutdown().await;
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[tokio::test]
+    async fn screenmap_route_unknown_app_is_an_empty_map() {
+        let root = scratch("sm-unknown");
+        let store = std::sync::Arc::new(AgentStore::new(AgentLimits::default()));
+        store.set_screenmap_dir(root.join("maps"));
+        let server = serve_with(store.clone(), "127.0.0.1:0", "tok", None).await.unwrap();
+        let (status, map) = get(server.port, "tok", "/screenmap?app=com.nope").await;
+        assert_eq!(status, 200);
+        assert_eq!(map["version"], 2);
+        assert_eq!(map["app"], "com.nope");
+        assert_eq!(map["screens"].as_array().unwrap().len(), 0);
+        assert_eq!(map["steps"], json!({}));
+        server.shutdown().await;
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[tokio::test]
+    async fn screenmap_route_screenshots_is_null_without_a_dir() {
+        let store = std::sync::Arc::new(AgentStore::new(AgentLimits::default()));
+        store.set_focus_app(Some("com.focus.app".into()));
+        store.screenmap_begin("emulator-5554", None);
+        let server = serve_with(store.clone(), "127.0.0.1:0", "tok", None).await.unwrap();
+        let (status, map) = get(server.port, "tok", "/screenmap").await;
+        assert_eq!(status, 200);
+        assert_eq!(map["app"], "com.focus.app");
+        assert!(map["steps"].is_object());
+        assert!(map["screenshots"].is_null());
+        server.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn screenmap_apps_route_lists_apps_and_sessions() {
+        let root = scratch("sm-apps");
+        let store = std::sync::Arc::new(AgentStore::new(AgentLimits::default()));
+        store.set_screenmap_dir(root.join("maps"));
+        let mut older = stored_map("com.older", 100);
+        older.screens.iter_mut().for_each(|s| s.last_seen = 50);
+        let mut newer = stored_map("com.newer", 300);
+        newer.screens.iter_mut().for_each(|s| s.last_seen = 400);
+        bh_screenmap::persist::store(&root.join("maps"), &older).unwrap();
+        bh_screenmap::persist::store(&root.join("maps"), &newer).unwrap();
+        let server = serve_with(store.clone(), "127.0.0.1:0", "tok", None).await.unwrap();
+        let (status, body) = get(server.port, "tok", "/screenmap/apps").await;
+        assert_eq!(status, 200);
+        assert_eq!(body["apps"][0]["app"], "com.newer");
+        assert_eq!(body["apps"][1]["app"], "com.older");
+        assert_eq!(body["apps"][0]["screens"], 2);
+        assert_eq!(body["apps"][0]["live"], false);
+        assert_eq!(body["sessions"][0]["app"], "com.newer");
+        assert_eq!(body["sessions"][0]["startedAt"], 300);
+        assert_eq!(body["sessions"][1]["app"], "com.older");
+        server.shutdown().await;
+        std::fs::remove_dir_all(&root).ok();
     }
 }

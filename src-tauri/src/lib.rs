@@ -5,6 +5,7 @@ mod console;
 mod metro;
 mod screenshots;
 mod state;
+mod taps;
 mod window_blur;
 
 use std::sync::Arc;
@@ -59,25 +60,50 @@ pub fn run() {
                 max_body_chars: agent_cfg.max_body_chars,
             }));
             if let Ok(dir) = app.path().app_local_data_dir() {
-                let options = bh_config::load(&dir).map(|c| c.screenmap).unwrap_or_default();
+                agent_store.set_screenmap_dir(dir.join("screenmap").join("maps"));
                 let screens = screenshots::screens_dir(&dir);
                 let handle = app.handle().clone();
+                let cached: Arc<std::sync::Mutex<Option<(std::time::Instant, bh_screenmap::Options)>>> =
+                    Arc::new(std::sync::Mutex::new(None));
+                let options = move || {
+                    let mut slot = cached.lock().unwrap();
+                    match slot.as_ref() {
+                        Some((at, options)) if at.elapsed() < std::time::Duration::from_secs(1) => options.clone(),
+                        _ => {
+                            let options = bh_config::load(&dir).map(|c| c.screenmap).unwrap_or_default();
+                            *slot = Some((std::time::Instant::now(), options.clone()));
+                            options
+                        }
+                    }
+                };
+                let hook_options = options.clone();
+                let hook_store = Arc::downgrade(&agent_store);
                 agent_store.set_request_hook(move |request| {
-                    let Some(name) = bh_screenmap::latest_screen(request, &options.rule) else { return };
-                    let (handle, screens, app_id) = (handle.clone(), screens.clone(), options.app.clone());
+                    let Some(hook_store) = hook_store.upgrade() else { return };
+                    let rule = hook_options().rule;
+                    let Some(name) = bh_screenmap::latest_screen(request, &rule) else { return };
+                    let (handle, screens, app_id) = (handle.clone(), screens.clone(), hook_store.screenmap_app());
                     tauri::async_runtime::spawn(async move {
                         let Some(state) = handle.try_state::<state::AppState>() else { return };
+                        if let Some(task) = state.taps.lock().await.as_ref() {
+                            task.poke();
+                        }
                         let Some(serial) = state.active_serial.lock().await.clone() else { return };
                         let _ = tauri::async_runtime::spawn_blocking(move || {
                             let runner = bh_device::RealRunner::discover().map_err(|e| e.to_string())?;
-                            screenshots::capture(&runner, &serial, &screens, &app_id, &name)
+                            let saved = screenshots::capture(&runner, &serial, &screens, &app_id, &name)?;
+                            for _ in 0..20 {
+                                if !app_id.is_empty() || screenshots::adopt(&screens, &hook_store.screenmap_app(), &name) {
+                                    break;
+                                }
+                                std::thread::sleep(std::time::Duration::from_millis(500));
+                            }
+                            Ok::<_, String>(saved)
                         })
                         .await;
                     });
                 });
-                agent_store.set_screenmap_options(move || {
-                    bh_config::load(&dir).map(|c| c.screenmap).unwrap_or_default()
-                });
+                agent_store.set_screenmap_options(options);
             }
             let agent_token = bh_agent::generate_token();
             let mut agent_server = None;
@@ -195,8 +221,11 @@ pub fn run() {
             commands::routes::connect_route_file,
             commands::routes::remove_route_file,
             commands::export::format_curl,
+            commands::agent::screenmap_apps,
             commands::agent::screenmap_current,
             commands::agent::screenmap_save,
+            commands::agent::screenmap_reset,
+            commands::agent::screenmap_requests,
             commands::agent::screenmap_screen,
             commands::export::export_har,
             commands::export::export_postman,

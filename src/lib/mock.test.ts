@@ -47,3 +47,65 @@ describe("routes mock", () => {
     expect(createRoutesMock("?file=broken", 0).pickFile()).toBe("/mock/broken.json");
   });
 });
+
+describe("screen map mock", () => {
+  const NOW = 1_800_000_000_000;
+
+  it("lists two invented apps with sessions, newest first", async () => {
+    const { createScreenMapMock } = await import("./mock");
+    const mock = createScreenMapMock(() => NOW);
+    const { apps, sessions } = (await mock.invoke("screenmap_apps")) as {
+      apps: { app: string; live: boolean; shots: string[]; screens: number; sessions: number }[];
+      sessions: { app: string; startedAt: number }[];
+    };
+    expect(apps.map((a) => a.app)).toEqual(["com.example.shop", "com.example.fleet"]);
+    expect(apps.filter((a) => a.live)).toHaveLength(1);
+    expect(apps.every((a) => a.shots.length > 0 && a.shots.length <= 5)).toBe(true);
+    expect(sessions.length).toBe(apps.reduce((n, a) => n + a.sessions, 0));
+    expect(sessions.map((s) => s.startedAt)).toEqual([...sessions.map((s) => s.startedAt)].sort((a, b) => b - a));
+  });
+
+  it("returns the version 2 map of the requested app", async () => {
+    const { createScreenMapMock } = await import("./mock");
+    const mock = createScreenMapMock(() => NOW);
+    const shop = (await mock.invoke("screenmap_current", { app: "com.example.shop" })) as {
+      map: { version: number; app: string; screens: { elements: unknown[] }[]; sessions: unknown[] };
+      live: boolean;
+      sessionStartedAt: number | null;
+      steps: Record<string, string[]>;
+      tapError: string | null;
+      projectError: string | null;
+    };
+    expect(shop.map.version).toBe(2);
+    expect(shop.map.app).toBe("com.example.shop");
+    expect(shop.map.screens.some((s) => s.elements.length > 0)).toBe(true);
+    expect(shop.live).toBe(true);
+    expect(shop.sessionStartedAt).toBeLessThan(NOW);
+    expect(Object.keys(shop.steps).length).toBeGreaterThan(0);
+    expect(shop.tapError).toBeNull();
+    expect(shop.projectError).toBeNull();
+    const fleet = (await mock.invoke("screenmap_current", { app: "com.example.fleet" })) as typeof shop;
+    expect(fleet.map.app).toBe("com.example.fleet");
+    expect(fleet.live).toBe(false);
+    expect(fleet.sessionStartedAt).toBeNull();
+  });
+
+  it("lists request ids for the live app only", async () => {
+    const { createScreenMapMock } = await import("./mock");
+    const mock = createScreenMapMock(() => NOW);
+    const ids = (await mock.invoke("screenmap_requests", { app: "com.example.shop", screen: "HOME" })) as number[];
+    expect(ids.length).toBeGreaterThan(0);
+    expect(ids.every((id) => Number.isInteger(id))).toBe(true);
+    expect(await mock.invoke("screenmap_requests", { app: "com.example.fleet", screen: "HOME" })).toEqual([]);
+  });
+
+  it("saves, resets and serves no screenshots", async () => {
+    const { createScreenMapMock } = await import("./mock");
+    const mock = createScreenMapMock(() => NOW);
+    expect(await mock.invoke("screenmap_screen", { mapApp: "com.example.shop", name: "HOME" })).toBeNull();
+    expect(await mock.invoke("screenmap_save", { path: "/x.json", app: "com.example.shop" })).toContain("com.example.shop");
+    await mock.invoke("screenmap_reset", { app: "com.example.shop" });
+    const { apps } = (await mock.invoke("screenmap_apps")) as { apps: { app: string }[] };
+    expect(apps.map((a) => a.app)).toEqual(["com.example.fleet"]);
+  });
+});

@@ -78,7 +78,7 @@ While a capture runs, Beholder counts how many connections each rule skipped or 
 [screenmap]
 app = ""                    # name of the saved map, empty = focused app
 # project = "/path/to/app"  # React Native project read for declared screens
-hosts = []                  # hosts whose calls are mapped, empty = every host
+taps = true                 # record taps and UI snapshots over adb, false = off
 signal_host = "api2.amplitude.com"
 signal_path = "/2/httpapi"
 events = "events"           # dotted path to the array of events
@@ -89,6 +89,9 @@ time_field = "time"         # epoch milliseconds
 ```
 
 The section is optional. See [Screen map](/guide/screen-map).
+
+- `app`: the name the map is saved under. Empty uses the app that is focused during the capture
+- `taps`: while a capture runs, Beholder reads touches and UI snapshots over `adb` to record which element you tapped. Set it to `false` to stop the recorder
 
 ## Themes
 

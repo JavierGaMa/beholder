@@ -1,31 +1,60 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { invoke } from "../lib/tauri";
-import type { ScreenMapStatus } from "../features/screenmap/types";
+import type { ScreenMapApps, ScreenMapStatus } from "../features/screenmap/types";
 
 export const SCREENMAP_INTERVAL_MS = 2000;
 
-export const screenmapQueryKey = ["screenmap"] as const;
+export const screenmapAppsQueryKey = ["screenmap-apps"] as const;
 
-export function useScreenMap() {
+export function screenmapQueryKey(app: string | null) {
+  return ["screenmap", app] as const;
+}
+
+export function useScreenMapApps() {
   return useQuery({
-    queryKey: screenmapQueryKey,
-    queryFn: () => invoke<ScreenMapStatus>("screenmap_current"),
+    queryKey: screenmapAppsQueryKey,
+    queryFn: () => invoke<ScreenMapApps>("screenmap_apps"),
     refetchInterval: SCREENMAP_INTERVAL_MS,
     placeholderData: keepPreviousData,
     retry: 0,
   });
 }
 
-export function screenshotQueryKey(app: string, name: string, visits: number) {
-  return ["screenmap-screen", app, name, visits] as const;
+export function useScreenMap(app: string | null) {
+  return useQuery({
+    queryKey: screenmapQueryKey(app),
+    queryFn: () => invoke<ScreenMapStatus>("screenmap_current", { app }),
+    refetchInterval: SCREENMAP_INTERVAL_MS,
+    placeholderData: keepPreviousData,
+    retry: 0,
+  });
 }
 
-export function useScreenshot(app: string, name: string, visits: number) {
+export function screenshotQueryKey(app: string, name: string, version: number) {
+  return ["screenmap-screen", app, name, version] as const;
+}
+
+export function useScreenshot(app: string, name: string, version: number) {
   return useQuery({
-    queryKey: screenshotQueryKey(app, name, visits),
+    queryKey: screenshotQueryKey(app, name, version),
     queryFn: () => invoke<string | null>("screenmap_screen", { mapApp: app, name }),
-    enabled: visits > 0,
+    enabled: version > 0,
     staleTime: Infinity,
+    retry: 0,
+  });
+}
+
+export function screenRequestsQueryKey(app: string, screen: string) {
+  return ["screenmap-requests", app, screen] as const;
+}
+
+export function useScreenRequests(app: string, screen: string, enabled: boolean) {
+  return useQuery({
+    queryKey: screenRequestsQueryKey(app, screen),
+    queryFn: () => invoke<number[]>("screenmap_requests", { app, screen }),
+    enabled,
+    refetchInterval: SCREENMAP_INTERVAL_MS,
+    placeholderData: keepPreviousData,
     retry: 0,
   });
 }

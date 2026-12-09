@@ -225,6 +225,22 @@ body {
   animation: live-pulse 1.8s ease-out infinite;
 }
 
+@keyframes screen-flow {
+  to {
+    stroke-dashoffset: -14;
+  }
+}
+
+.screen-flow {
+  animation: screen-flow 0.9s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .screen-flow {
+    animation: none;
+  }
+}
+
 .focus-ring:focus-visible {
   outline: none;
   box-shadow: var(--focus-ring);
