@@ -67,6 +67,7 @@ The screenshots show whatever was on screen, real data included: keep that folde
 - Taps need a running capture on a device that `adb` can read. Set `taps = false` in `[screenmap]` to turn the tap recorder off
 - Reading the screen with `uiautomator dump` takes about two seconds, so a tap made right after a screen change can be missed or resolved against the previous screen
 - Swipes are not recorded, only taps
+- Android allows one UI automation client at a time. While another tool keeps its helper on the device (Argent does, after driving the app), `uiautomator dump` is killed and no taps are recorded; the map view shows the error. Map by hand first, then hand the exported map to the agent
 - Taps on elements with no `testID` fall back to the content description or the text, which can change with the language or the data
 - The map is built for portrait orientation
 - Signal bodies larger than the capture limit of 256 KB, or sent compressed, are skipped

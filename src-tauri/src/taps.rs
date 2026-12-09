@@ -142,7 +142,12 @@ impl<'a> Recorder<'a> {
             "/dev/tty",
         ]) {
             Ok(out) if out.success => ui::parse_dump(&out.stdout).ok_or_else(|| {
-                format!("unreadable UI dump: {}", raw_text(&out.stdout, &out.stderr))
+                let raw = raw_text(&out.stdout, &out.stderr);
+                if raw.trim() == "Killed" {
+                    format!("uiautomator dump was killed, another UI automation tool on the device (for example Argent) is holding the UI automation service: {raw}")
+                } else {
+                    format!("unreadable UI dump: {raw}")
+                }
             }),
             Ok(out) => Err(raw_text(&out.stdout, &out.stderr)),
             Err(e) => Err(e.to_string()),
@@ -669,5 +674,18 @@ mod tests {
         recorder.poke(1_700_000_003_000.0);
         recorder.tick(1_700_000_003_000.0);
         assert_eq!(runner.calls.lock().unwrap().len(), before + 2);
+    }
+
+    #[test]
+    fn killed_dump_names_the_competing_automation_tool() {
+        let store = Arc::new(AgentStore::new(AgentLimits::default()));
+        store.screenmap_begin("emulator-5554", None);
+        let runner = FakeRunner::new();
+        runner.enqueue_ok("Killed \n");
+        let mut recorder = Recorder::new(&runner, store.clone(), "emulator-5554", || 0.0);
+        recorder.snapshot();
+        let error = store.screenmap_status(None).tap_error.unwrap();
+        assert!(error.contains("Argent"));
+        assert!(error.ends_with("Killed"));
     }
 }

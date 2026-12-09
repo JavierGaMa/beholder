@@ -152,13 +152,13 @@ impl Parser {
             ("EV_ABS", "ABS_MT_POSITION_X") => {
                 let raw = u32::from_str_radix(value, 16).ok()?;
                 self.x = Some((raw as f32 / self.max_x).clamp(0.0, 1.0));
-                self.track();
+                self.track(uptime_ms);
                 None
             }
             ("EV_ABS", "ABS_MT_POSITION_Y") => {
                 let raw = u32::from_str_radix(value, 16).ok()?;
                 self.y = Some((raw as f32 / self.max_y).clamp(0.0, 1.0));
-                self.track();
+                self.track(uptime_ms);
                 None
             }
             _ => None,
@@ -172,10 +172,10 @@ impl Parser {
         self.active = true;
         self.started_ms = uptime_ms;
         self.moved = 0.0;
-        self.start = self.x.zip(self.y);
+        self.start = None;
     }
 
-    fn track(&mut self) {
+    fn track(&mut self, uptime_ms: f64) {
         if !self.active {
             return;
         }
@@ -183,10 +183,10 @@ impl Parser {
             return;
         };
         match self.start {
-            None => self.start = Some((x, y)),
-            Some((sx, sy)) => {
+            Some((sx, sy)) if uptime_ms != self.started_ms => {
                 self.moved = self.moved.max((x - sx).abs()).max((y - sy).abs());
             }
+            _ => self.start = Some((x, y)),
         }
     }
 
@@ -195,10 +195,8 @@ impl Parser {
             return None;
         }
         self.active = false;
-        let start = self.start.take();
+        let start = self.start.take().or(self.x.zip(self.y));
         let moved = self.moved;
-        self.x = None;
-        self.y = None;
         self.moved = 0.0;
         let (x, y) = start?;
         Some(Touch {
@@ -385,7 +383,7 @@ mod tests {
     }
 
     #[test]
-    fn stale_position_does_not_leak_into_next_touch() {
+    fn repeated_touch_at_the_same_spot_keeps_the_last_position() {
         let mut parser = Parser::new(&ranges());
         let touches = feed_all(
             &mut parser,
@@ -396,9 +394,17 @@ mod tests {
                 abs("1.100000", "ABS_MT_TRACKING_ID", "ffffffff"),
                 abs("2.000000", "ABS_MT_TRACKING_ID", "00000002"),
                 abs("2.100000", "ABS_MT_TRACKING_ID", "ffffffff"),
+                abs("3.000000", "ABS_MT_TRACKING_ID", "00000003"),
+                abs("3.000000", "ABS_MT_POSITION_Y", "00002000"),
+                abs("3.100000", "ABS_MT_TRACKING_ID", "ffffffff"),
             ],
         );
-        assert_eq!(touches.len(), 1);
+        assert_eq!(touches.len(), 3);
+        assert_eq!((touches[1].x, touches[1].y), (touches[0].x, touches[0].y));
+        assert!(is_tap(&touches[1]));
+        assert!((touches[2].x - touches[0].x).abs() < 1e-6);
+        assert!((touches[2].y - 0.25).abs() < 1e-3);
+        assert!(is_tap(&touches[2]));
     }
 
     #[test]
