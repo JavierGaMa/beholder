@@ -1,5 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { activeFilterCount, isFailed, isSlow, matchFilters, quickCounts, quickModeOf, withQuickMode, type Filters } from "./filters";
+import {
+  activeTokens,
+  clearFilters,
+  cycleDomain,
+  domainOptions,
+  isFailed,
+  isSlow,
+  matchFilters,
+  quickCounts,
+  quickModeOf,
+  withQuickMode,
+  type Filters,
+} from "./filters";
 import type { HttpExchange } from "../../store/types";
 
 const base: Filters = {
@@ -112,34 +124,6 @@ describe("isFailed", () => {
   });
 });
 
-describe("activeFilterCount", () => {
-  it("returns zero for default filters", () => {
-    expect(activeFilterCount(base)).toBe(0);
-  });
-
-  it("counts each non-default facet once", () => {
-    const f: Filters = {
-      ...base,
-      status: "4xx",
-      method: "get",
-      failuresOnly: true,
-      slowOnly: true,
-      inBodies: true,
-    };
-    expect(activeFilterCount(f)).toBe(5);
-  });
-
-  it("counts domain lists as single facets regardless of length", () => {
-    expect(activeFilterCount({ ...base, includeDomains: ["a.dev", "b.dev"] })).toBe(1);
-    expect(activeFilterCount({ ...base, excludeDomains: ["x.dev"] })).toBe(1);
-    expect(activeFilterCount({ ...base, includeDomains: ["a.dev"], excludeDomains: ["x.dev"] })).toBe(2);
-  });
-
-  it("ignores search text since it is visible in the toolbar input", () => {
-    expect(activeFilterCount({ ...base, text: "api" })).toBe(0);
-  });
-});
-
 describe("quick modes", () => {
   it("derives the mode from the existing failure and slow flags", () => {
     expect(quickModeOf(base)).toBe("all");
@@ -199,7 +183,56 @@ describe("localOnly", () => {
   });
 
   it("counts as an active filter and scopes the quick counts", () => {
-    expect(activeFilterCount({ ...base, localOnly: true })).toBe(1);
+    expect(activeTokens({ ...base, localOnly: true })).toHaveLength(1);
     expect(quickCounts([plain, routed], { ...base, localOnly: true }).all).toBe(1);
+  });
+});
+
+describe("filters can always be undone", () => {
+  it("lists selected domains even with no captured traffic for them", () => {
+    const f = { ...base, includeDomains: ["gone.dev"], excludeDomains: ["noisy.dev"] };
+    expect(domainOptions([ex({ host: "api.dev" })], f)).toEqual([
+      { host: "gone.dev", count: 0, state: "only" },
+      { host: "noisy.dev", count: 0, state: "hidden" },
+      { host: "api.dev", count: 1, state: "off" },
+    ]);
+  });
+
+  it("keeps the busiest unselected domains only", () => {
+    const traffic = ["a", "b", "b", "c", "c", "c"].map((host) => ex({ host }));
+    expect(domainOptions(traffic, base, 2).map((d) => d.host)).toEqual(["b", "c"]);
+  });
+
+  it("cycles a domain through only, hidden and off", () => {
+    const only = cycleDomain(base, "api.dev");
+    expect([only.includeDomains, only.excludeDomains]).toEqual([["api.dev"], []]);
+    const hidden = cycleDomain(only, "api.dev");
+    expect([hidden.includeDomains, hidden.excludeDomains]).toEqual([[], ["api.dev"]]);
+    expect(cycleDomain(hidden, "api.dev")).toEqual(base);
+  });
+
+  const everything: Filters = {
+    text: "api",
+    status: "4xx",
+    method: "POST",
+    failuresOnly: true,
+    slowOnly: true,
+    inBodies: true,
+    includeDomains: ["a.dev"],
+    excludeDomains: ["x.dev"],
+    localOnly: true,
+  };
+
+  it("clearFilters resets every facet", () => {
+    expect(clearFilters()).toEqual(base);
+  });
+
+  it("offers one removable token per active filter", () => {
+    expect(activeTokens(base)).toEqual([]);
+    const left = activeTokens(everything).reduce<Filters>(
+      (f, token) => activeTokens(f).find((t) => t.key === token.key)!.without,
+      everything,
+    );
+    expect(left).toEqual({ ...base, text: "api" });
   });
 });

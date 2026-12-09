@@ -48,17 +48,70 @@ export function quickCounts(exchanges: HttpExchange[], f: Filters, slowMs = 500)
   return counts;
 }
 
-export function activeFilterCount(f: Filters): number {
-  let n = 0;
-  if (f.method) n++;
-  if (f.status !== "all") n++;
-  if (f.failuresOnly) n++;
-  if (f.slowOnly) n++;
-  if (f.inBodies) n++;
-  if (f.includeDomains.length > 0) n++;
-  if (f.excludeDomains.length > 0) n++;
-  if (f.localOnly) n++;
-  return n;
+export function clearFilters(): Filters {
+  return {
+    text: "",
+    status: "all",
+    method: "",
+    failuresOnly: false,
+    slowOnly: false,
+    inBodies: false,
+    includeDomains: [],
+    excludeDomains: [],
+    localOnly: false,
+  };
+}
+
+export interface DomainOption {
+  host: string;
+  count: number;
+  state: "off" | "only" | "hidden";
+}
+
+export function domainOptions(exchanges: HttpExchange[], f: Filters, limit = 8): DomainOption[] {
+  const counts = new Map<string, number>();
+  for (const ex of exchanges) counts.set(ex.request.host, (counts.get(ex.request.host) ?? 0) + 1);
+  const busiest = [...counts.keys()].sort((a, b) => counts.get(b)! - counts.get(a)!).slice(0, limit).sort();
+  const unlisted = [...f.includeDomains, ...f.excludeDomains].filter((host) => !busiest.includes(host)).sort();
+  return [...unlisted, ...busiest].map((host) => ({
+    host,
+    count: counts.get(host) ?? 0,
+    state: f.includeDomains.includes(host) ? "only" : f.excludeDomains.includes(host) ? "hidden" : "off",
+  }));
+}
+
+export function cycleDomain(f: Filters, host: string): Filters {
+  const without = (list: string[]) => list.filter((h) => h !== host);
+  if (f.includeDomains.includes(host)) {
+    return { ...f, includeDomains: without(f.includeDomains), excludeDomains: [...f.excludeDomains, host] };
+  }
+  if (f.excludeDomains.includes(host)) return { ...f, excludeDomains: without(f.excludeDomains) };
+  return { ...f, includeDomains: [...f.includeDomains, host] };
+}
+
+export interface FilterToken {
+  key: string;
+  label: string;
+  without: Filters;
+}
+
+export function activeTokens(f: Filters): FilterToken[] {
+  const tokens: FilterToken[] = [];
+  const add = (key: string, label: string, patch: Partial<Filters>) =>
+    tokens.push({ key, label, without: { ...f, ...patch } });
+  if (f.status !== "all") add("status", f.status, { status: "all" });
+  if (f.method) add("method", f.method.toUpperCase(), { method: "" });
+  if (f.failuresOnly) add("failures", "Errors", { failuresOnly: false });
+  if (f.slowOnly) add("slow", "Slow", { slowOnly: false });
+  if (f.localOnly) add("local", "Local routes", { localOnly: false });
+  if (f.inBodies) add("bodies", "In bodies", { inBodies: false });
+  for (const host of f.includeDomains) {
+    add(`only:${host}`, `Only ${host}`, { includeDomains: f.includeDomains.filter((h) => h !== host) });
+  }
+  for (const host of f.excludeDomains) {
+    add(`hide:${host}`, `Hide ${host}`, { excludeDomains: f.excludeDomains.filter((h) => h !== host) });
+  }
+  return tokens;
 }
 
 export function matchFilters(ex: HttpExchange, f: Filters, slowMs = 500): boolean {
