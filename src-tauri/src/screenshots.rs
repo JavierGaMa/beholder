@@ -24,10 +24,34 @@ pub fn capture(
     result
 }
 
+pub fn adopt(dir: &Path, app: &str, name: &str) -> bool {
+    let from = bh_screenmap::screens::screen_file(dir, "", name);
+    let to = bh_screenmap::screens::screen_file(dir, app, name);
+    if app.trim().is_empty() || !from.exists() {
+        return false;
+    }
+    to.parent().is_some_and(|parent| std::fs::create_dir_all(parent).is_ok())
+        && std::fs::rename(&from, &to).is_ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use bh_device::FakeRunner;
+
+    #[test]
+    fn adopt_moves_an_unnamed_screenshot_to_its_app() {
+        let dir = std::env::temp_dir().join(format!("bh-adopt-{}", std::process::id()));
+        let unnamed = bh_screenmap::screens::screen_file(&dir, "", "HOME");
+        std::fs::create_dir_all(unnamed.parent().unwrap()).unwrap();
+        std::fs::write(&unnamed, b"png").unwrap();
+        assert!(!adopt(&dir, "", "HOME"));
+        assert!(!adopt(&dir, "com.app", "CART"));
+        assert!(adopt(&dir, "com.app", "HOME"));
+        assert!(!unnamed.exists());
+        assert_eq!(std::fs::read(bh_screenmap::screens::screen_file(&dir, "com.app", "HOME")).unwrap(), b"png");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn capture_asks_adb_for_a_screencap_of_the_device() {

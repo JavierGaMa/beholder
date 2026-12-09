@@ -390,8 +390,12 @@ impl AgentStore {
     }
 
     pub fn screenmap_note_package(&self, package: &str) {
-        if !package.is_empty() {
-            self.screenmap_state.lock().unwrap().noted = Some(package.to_string());
+        let mut state = self.screenmap_state.lock().unwrap();
+        let in_app = state.session.as_ref().is_some_and(|session| {
+            session.events.iter().any(|event| matches!(event, bh_screenmap::Event::Screen { .. }))
+        });
+        if in_app && !package.is_empty() {
+            state.noted = Some(package.to_string());
         }
     }
 
@@ -1231,9 +1235,11 @@ mod tests {
         let s = named("");
         s.screenmap_begin("d", None);
         assert_eq!(s.screenmap_app(), "");
+        s.screenmap_note_package("com.launcher");
+        assert_eq!(s.screenmap_app(), "");
+        s.ingest_traffic(&signal(1, "HOME", 1.0));
         s.screenmap_note_package("com.noted");
         assert_eq!(s.screenmap_app(), "com.noted");
-        s.ingest_traffic(&signal(1, "HOME", 1.0));
         s.screenmap_flush();
         s.set_focus_app(Some("com.other".into()));
         s.screenmap_note_package("com.later");

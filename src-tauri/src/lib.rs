@@ -91,7 +91,14 @@ pub fn run() {
                         let Some(serial) = state.active_serial.lock().await.clone() else { return };
                         let _ = tauri::async_runtime::spawn_blocking(move || {
                             let runner = bh_device::RealRunner::discover().map_err(|e| e.to_string())?;
-                            screenshots::capture(&runner, &serial, &screens, &app_id, &name)
+                            let saved = screenshots::capture(&runner, &serial, &screens, &app_id, &name)?;
+                            for _ in 0..20 {
+                                if !app_id.is_empty() || screenshots::adopt(&screens, &hook_store.screenmap_app(), &name) {
+                                    break;
+                                }
+                                std::thread::sleep(std::time::Duration::from_millis(500));
+                            }
+                            Ok::<_, String>(saved)
                         })
                         .await;
                     });

@@ -627,11 +627,15 @@ mod tests {
     }
 
     #[test]
-    fn the_first_snapshot_names_the_app_when_none_is_known() {
+    fn a_snapshot_names_the_app_only_after_a_screen_was_seen() {
         let runner = FakeRunner::new();
         let store = store("");
+        runner.enqueue_ok(&dump("com.launcher"));
         runner.enqueue_ok(&dump("com.found"));
         let mut recorder = Recorder::new(&runner, store.clone(), "emulator-5554", || 1.0);
+        recorder.snapshot();
+        assert_eq!(store.screenmap_app(), "");
+        store.screenmap_push(Event::Screen { time: 1.0, name: "HOME".into() });
         recorder.snapshot();
         assert_eq!(store.screenmap_app(), "com.found");
     }
