@@ -36,16 +36,20 @@ describe("envCounts", () => {
 
 describe("rowAction", () => {
   it("shows progress while downloading", () => {
-    expect(rowAction({ phase: "downloading", received: 50, total: 200 })).toEqual({
+    expect(rowAction({ phase: "downloading", received: 50, total: 200 }, "a")).toEqual({
       kind: "progress",
       pct: 25,
     });
   });
 
   it("maps the remaining phases", () => {
-    expect(rowAction({ phase: "installing" })).toEqual({ kind: "installing" });
-    expect(rowAction({ phase: "done" })).toEqual({ kind: "installed" });
-    expect(rowAction({ phase: "error", message: "boom" })).toEqual({ kind: "retry", message: "boom" });
-    expect(rowAction({ phase: "idle" })).toEqual({ kind: "install" });
+    expect(rowAction({ phase: "installing" }, "a")).toEqual({ kind: "installing" });
+    expect(rowAction({ phase: "done", serial: "a" }, "a")).toEqual({ kind: "installed" });
+    expect(rowAction({ phase: "error", message: "boom" }, "a")).toEqual({ kind: "retry", message: "boom" });
+    expect(rowAction({ phase: "idle" }, "a")).toEqual({ kind: "install" });
+  });
+
+  it("offers a plain install on a device the build was not installed on", () => {
+    expect(rowAction({ phase: "done", serial: "a" }, "b")).toEqual({ kind: "install" });
   });
 });

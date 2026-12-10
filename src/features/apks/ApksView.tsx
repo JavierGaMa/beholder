@@ -16,7 +16,7 @@ import { DEFAULT_CONFIG } from "../../lib/theme/config-types";
 import { filterApks, type ApkEntry, type EnvFilter } from "./apksFormat";
 import { DevicePicker } from "./DevicePicker";
 import { ApksOnboarding } from "./ApksOnboarding";
-import { BUILD_GRID, BuildRow, SourceChip } from "./ApkTracks";
+import { BUILD_COLUMNS, BUILD_GRID, BuildRow, SourceChip } from "./ApkTracks";
 import { sortByLastModifiedDesc } from "./apksTracks";
 import { envCounts } from "./apksList";
 import {
@@ -36,8 +36,6 @@ const ENV_LABELS: readonly { value: EnvFilter; label: string }[] = [
   { value: "QA", label: "QA" },
   { value: "PROD", label: "PROD" },
 ];
-
-const COLUMNS = ["Track", "Version", "Build", "Flavor", "Size", "Published", ""];
 
 export function ApksView() {
   const listUrl = useTraffic(
@@ -108,7 +106,7 @@ export function ApksView() {
       await queryClient.invalidateQueries({ queryKey: ["apks-local"] });
       setRow(key, { phase: "installing" });
       await invoke("install_apk", { serial, path });
-      setRow(key, { phase: "done" });
+      setRow(key, { phase: "done", serial });
       toast(`installed on ${serial}`);
     } catch (e) {
       setRow(key, { phase: "error", message: String(e) });
@@ -186,9 +184,9 @@ export function ApksView() {
           ariaLabel="Environment filter"
         />
         <span className="flex-1" />
-        <span className="truncate text-[12px] text-muted">
-          {serial ? `Installs go to ${serial}` : "Select a device to install"}
-        </span>
+        {!serial && (
+          <span className="truncate text-[12px] text-muted">Select a device to install</span>
+        )}
         <DevicePicker serial={serial} onSelect={setSerial} />
         <SourceChip listUrl={listUrl} buildCount={entries.length} onSaved={() => void refresh()} />
         <Button
@@ -211,19 +209,20 @@ export function ApksView() {
         </div>
       )}
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-2">
+      <div className="@container min-h-0 flex-1 overflow-y-auto px-2">
         {status === "loading" ? (
           <ul className="flex flex-col gap-0.5" aria-busy="true">
             {[0, 1, 2, 3, 4, 5].map((i) => (
               <li key={i} className={clsx(BUILD_GRID, "h-[52px] px-3")}>
-                {COLUMNS.map((_, j) => (
-                  <span
-                    key={j}
-                    className={clsx(
-                      "h-3 animate-pulse rounded bg-surface-2",
-                      j === COLUMNS.length - 1 ? "ml-auto w-16" : "w-3/4",
-                    )}
-                  />
+                {BUILD_COLUMNS.map((c, j) => (
+                  <span key={j} className={c.className}>
+                    <span
+                      className={clsx(
+                        "block h-3 animate-pulse rounded bg-surface-2",
+                        j === BUILD_COLUMNS.length - 1 ? "ml-auto w-16" : "w-3/4",
+                      )}
+                    />
+                  </span>
                 ))}
               </li>
             ))}
@@ -245,8 +244,10 @@ export function ApksView() {
                 "sticky top-0 z-10 h-9 bg-surface px-3 text-[11px] text-muted",
               )}
             >
-              {COLUMNS.map((c, i) => (
-                <span key={i}>{c}</span>
+              {BUILD_COLUMNS.map((c, i) => (
+                <span key={i} className={c.className}>
+                  {c.label}
+                </span>
               ))}
             </div>
             <ul className="flex flex-col gap-0.5 pb-2">

@@ -4,7 +4,7 @@ export type DownloadPhase =
   | { phase: "idle" }
   | { phase: "downloading"; received: number; total: number }
   | { phase: "installing" }
-  | { phase: "done" }
+  | { phase: "done"; serial: string }
   | { phase: "error"; message: string };
 
 export function localFileName(blobName: string): string {

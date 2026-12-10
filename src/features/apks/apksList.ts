@@ -22,14 +22,14 @@ export type RowAction =
   | { kind: "retry"; message: string }
   | { kind: "install" };
 
-export function rowAction(state: DownloadPhase): RowAction {
+export function rowAction(state: DownloadPhase, serial: string): RowAction {
   switch (state.phase) {
     case "downloading":
       return { kind: "progress", pct: downloadPct(state.received, state.total) };
     case "installing":
       return { kind: "installing" };
     case "done":
-      return { kind: "installed" };
+      return state.serial === serial ? { kind: "installed" } : { kind: "install" };
     case "error":
       return { kind: "retry", message: state.message };
     default:

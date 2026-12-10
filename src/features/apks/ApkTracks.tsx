@@ -8,6 +8,7 @@ import {
   FolderOpen,
   Loader2,
   MoreHorizontal,
+  RefreshCw,
   Trash2,
 } from "lucide-react";
 import { invoke } from "../../lib/tauri";
@@ -244,7 +245,20 @@ function RowMenu({
 }
 
 export const BUILD_GRID =
-  "grid grid-cols-[64px_140px_90px_minmax(0,1fr)_90px_120px_188px] items-center gap-x-3";
+  "grid grid-cols-[56px_minmax(0,1fr)_76px_164px] items-center gap-x-3 @2xl:grid-cols-[56px_minmax(0,1fr)_72px_76px_104px_164px] @4xl:grid-cols-[64px_140px_90px_minmax(0,1fr)_90px_120px_188px]";
+
+const MID = "hidden @2xl:block";
+const WIDE = "hidden @4xl:flex";
+
+export const BUILD_COLUMNS: readonly { label: string; className?: string }[] = [
+  { label: "Track" },
+  { label: "Version" },
+  { label: "Build", className: MID },
+  { label: "Flavor", className: WIDE },
+  { label: "Size" },
+  { label: "Published", className: MID },
+  { label: "" },
+];
 
 function TrackPill({ env }: { env: string }) {
   return (
@@ -272,7 +286,7 @@ function RowAction({
   primary: boolean;
   onInstall: () => void;
 }) {
-  const action = rowAction(state);
+  const action = rowAction(state, serial);
   if (action.kind === "progress") {
     return (
       <span
@@ -295,7 +309,19 @@ function RowAction({
       </span>
     );
   }
-  if (action.kind === "installed") return <Badge tone="accent">Installed</Badge>;
+  if (action.kind === "installed") {
+    return (
+      <Button
+        variant="ghost"
+        size="sm"
+        onClick={onInstall}
+        disabled={!deviceSelected}
+        title={`Installed on ${serial}. Install it again`}
+      >
+        <RefreshCw size={14} /> Reinstall
+      </Button>
+    );
+  }
   if (action.kind === "installing") {
     return (
       <span className="flex items-center gap-1.5 text-[11px] text-muted">
@@ -355,6 +381,7 @@ export function BuildRow({
   onDeleteLocal: (entry: ApkEntry) => void;
 }) {
   const busy = state.phase === "downloading" || state.phase === "installing";
+  const installed = rowAction(state, serial).kind === "installed";
   const env = normalizedEnv(apk.env);
   const flavor = normalizedFlavor(apk.flavor);
   const rel = formatRelativeLastModified(apk.last_modified, now);
@@ -373,19 +400,20 @@ export function BuildRow({
         <TrackPill env={env} />
       </span>
       <span className="truncate font-mono text-[13px] font-semibold text-txt">{displayName}</span>
-      <span className="truncate font-mono text-[12px] tabular-nums text-muted">
+      <span className={clsx(MID, "truncate font-mono text-[12px] tabular-nums text-muted")}>
         {apk.build != null ? `#${apk.build}` : ""}
       </span>
-      <span className="flex min-w-0 items-center gap-2">
+      <span className={clsx(WIDE, "min-w-0 items-center gap-2")}>
         <span className="truncate font-mono text-[12px] text-muted" title={flavor}>
           {flavor}
         </span>
+        {installed && <Badge tone="accent">installed</Badge>}
         {downloaded && <Badge>downloaded</Badge>}
       </span>
       <span className="font-mono text-[12px] tabular-nums text-muted">
         {formatBytes(apk.size_bytes)}
       </span>
-      <span className="truncate font-mono text-[12px] text-muted">{rel}</span>
+      <span className={clsx(MID, "truncate font-mono text-[12px] text-muted")}>{rel}</span>
       <span className="flex items-center justify-end gap-1">
         <RowAction
           state={state}

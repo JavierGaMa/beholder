@@ -50,7 +50,7 @@ describe("applyDownloadProgress", () => {
     const rows: Record<string, DownloadPhase> = {
       "foo.apk": { phase: "idle" },
       "bar.apk": { phase: "installing" },
-      "baz.apk": { phase: "done" },
+      "baz.apk": { phase: "done", serial: "emulator-5554" },
       "qux.apk": { phase: "error", message: "boom" },
     };
     expect(applyDownloadProgress(rows, { name: "foo.apk", received: 1, total: 2 })).toBe(rows);
