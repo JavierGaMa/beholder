@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { RouteFileStatus, ShareStatus } from "../../store/types";
 import {
+  approvedNow,
   checkLink,
+  codePairs,
+  denyMessage,
   countdown,
   forwards,
   formatRemaining,
@@ -50,8 +53,16 @@ describe("checkLink", () => {
     const good = "192.168.0.217:11900";
     for (const text of [
       "hello",
-      `https://${good}/${TOKEN}`,
       `HTTP://${good}/${TOKEN}`,
+      `HTTPS://x.trycloudflare.com/${TOKEN}`,
+      `http://x.trycloudflare.com/${TOKEN}`,
+      `https://x.trycloudflare.com`,
+      `https://x.trycloudflare.com/`,
+      `https://x.trycloudflare.com/${TOKEN.slice(0, 63)}`,
+      `https://x.trycloudflare.com/${TOKEN}/extra`,
+      `https://x.trycloudflare.com/${TOKEN}?x=1`,
+      `https://x.trycloudflare.com/${TOKEN}#frag`,
+      `https://user@x.trycloudflare.com/${TOKEN}`,
       `http://192.168.0.217/${TOKEN}`,
       `http://192.168.0.217:/${TOKEN}`,
       `http://192.168.0.217:0/${TOKEN}`,
@@ -70,6 +81,38 @@ describe("checkLink", () => {
       `http://${good}/${TOKEN} tail`,
     ]) {
       expect(checkLink(text), text).toBe("shape");
+    }
+  });
+
+  it("accepts a single label trycloudflare link over https", () => {
+    for (const host of ["x.trycloudflare.com", "random-words-here.trycloudflare.com", `${"a".repeat(63)}.trycloudflare.com`]) {
+      expect(checkLink(`https://${host}/${TOKEN}`), host).toBe("valid");
+    }
+    expect(checkLink(`https://x.trycloudflare.com/${TOKEN}/`)).toBe("valid");
+    expect(checkLink(`  https://x.trycloudflare.com/${TOKEN}\n`)).toBe("valid");
+  });
+
+  it("rejects lookalike and other https hosts as not private", () => {
+    for (const host of [
+      "trycloudflare.com",
+      ".trycloudflare.com",
+      "a.b.trycloudflare.com",
+      "x.trycloudflare.com.evil.com",
+      "x.trycloudflare.com.",
+      "xtrycloudflare.com",
+      "x.trycloudflare.co",
+      "evil.com",
+      "x.trycloudflare.com:8443",
+      "x.trycloudflare.com:443",
+      "X.trycloudflare.com",
+      "x.TRYCLOUDFLARE.com",
+      "x_y.trycloudflare.com",
+      `${"a".repeat(64)}.trycloudflare.com`,
+      "192.168.0.217:11900",
+      "localhost",
+      "",
+    ]) {
+      expect(checkLink(`https://${host}/${TOKEN}`), host).toBe("notPrivate");
     }
   });
 
@@ -108,6 +151,7 @@ function share(patch: Partial<ShareStatus> = {}): ShareStatus {
     configError: null,
     state: "joined",
     endReason: null,
+    denyReason: null,
     reason: null,
     enabled: true,
     country: "mx",
@@ -116,12 +160,14 @@ function share(patch: Partial<ShareStatus> = {}): ShareStatus {
     description: "",
     host: "Javiers-MacBook",
     address: "192.168.0.217:11900 · …cdef",
+    reach: "lan",
     expiresAtMs: 1,
     remainingMs: 1,
     routes: [
       { id: "carrito", pathPrefix: "/v1/micro-carrito", health: "up" },
       { id: "storage", pathPrefix: "/v1/Storage/", health: "down" },
     ],
+    join: null,
     ...patch,
   };
 }
@@ -178,5 +224,39 @@ describe("share helpers", () => {
   it("names the peer by host, falling back to the address without the masked token", () => {
     expect(peerName(share())).toBe("Javiers-MacBook");
     expect(peerName(share({ host: "" }))).toBe("192.168.0.217:11900");
+  });
+});
+
+describe("approval helpers", () => {
+  it("splits the code into pairs", () => {
+    expect(codePairs("482713")).toEqual(["48", "27", "13"]);
+    expect(codePairs("007789")).toEqual(["00", "77", "89"]);
+    expect(codePairs("")).toEqual([]);
+  });
+
+  it("words each denial neutrally with the host", () => {
+    expect(denyMessage("denied", "Javiers-MacBook")).toBe("Javiers-MacBook didn't approve");
+    expect(denyMessage("removed", "Javiers-MacBook")).toBe("Javiers-MacBook removed you");
+    expect(denyMessage("expired", "Javiers-MacBook")).toBe("The request expired");
+    expect(denyMessage("removed", "")).toBe("Your teammate removed you");
+  });
+
+  it("detects the moment a waiting request becomes a joined share", () => {
+    const waiting = share({
+      joined: false,
+      state: null,
+      join: { state: "awaitingApproval", name: "x", host: "h", reach: "lan", code: "482713", denyReason: null },
+    });
+    expect(approvedNow(waiting, share())).toBe(true);
+    expect(approvedNow(waiting, waiting)).toBe(false);
+    expect(approvedNow(waiting, share({ joined: false, state: null }))).toBe(false);
+    expect(approvedNow(share(), share())).toBe(false);
+    expect(approvedNow(undefined, share())).toBe(false);
+    expect(approvedNow(waiting, undefined)).toBe(false);
+  });
+
+  it("keeps a removed device counted as forwarding so local routes stay overridden", () => {
+    expect(forwards(share({ state: "denied", denyReason: "removed" }))).toBe(true);
+    expect(shareTone(share({ state: "denied", denyReason: "removed" }))).toBe("muted");
   });
 });

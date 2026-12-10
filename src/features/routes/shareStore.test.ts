@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SharePreview } from "../../store/types";
 
 vi.stubGlobal("window", {});
@@ -12,6 +12,8 @@ const invoke = vi.fn();
 vi.mock("../../lib/tauri", () => ({ invoke: (...args: unknown[]) => invoke(...args) }));
 
 const { useShare } = await import("./shareStore");
+const { queryClient } = await import("../../lib/query");
+const { shareQueryKey } = await import("../../queries/share");
 
 const TOKEN = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const LINK = `http://192.168.0.217:11900/${TOKEN}`;
@@ -21,6 +23,7 @@ const preview: SharePreview = {
   description: "Cart total wrong",
   host: "Javiers-MacBook",
   address: "192.168.0.217:11900 · …cdef",
+  reach: "lan",
   expiresAtMs: 1,
   remainingMs: 1,
   gateways: [
@@ -72,7 +75,7 @@ describe("join share store", () => {
     expect(phase()).toEqual({
       kind: "invalid",
       problem: "notPrivate",
-      message: "Share links only work with addresses on your local network",
+      message: "Share links only work on your local network or through a Cockpit internet link",
     });
     useShare.getState().setText("");
     expect(phase()).toEqual({ kind: "idle" });
@@ -165,3 +168,96 @@ describe("join share store", () => {
     expect(JSON.stringify(useShare.getState().step)).not.toContain(TOKEN);
   });
 });
+
+const waitingStatus = {
+  joined: false,
+  state: null,
+  join: { state: "awaitingApproval", name: "qa-bug-4412", host: "Javiers-MacBook", reach: "lan", code: "482713", denyReason: null },
+};
+
+async function ready() {
+  invoke.mockResolvedValueOnce(preview);
+  useShare.getState().open();
+  useShare.getState().setText(LINK);
+  await settle();
+}
+
+describe("join share store with approval", () => {
+  afterEach(() => {
+    queryClient.clear();
+  });
+
+  it("stays open on the preview and keeps the status when the host has to approve", async () => {
+    await ready();
+    invoke.mockResolvedValueOnce(waitingStatus);
+    useShare.getState().join();
+    await settle();
+    expect(phase()).toMatchObject({ kind: "ready", country: "mx", joining: false });
+    expect(queryClient.getQueryData(shareQueryKey(false))).toEqual(waitingStatus);
+  });
+
+  it("cancels the request without leaving the preview", async () => {
+    await ready();
+    queryClient.setQueryData(shareQueryKey(false), waitingStatus);
+    invoke.mockResolvedValue(null);
+    useShare.getState().cancelAttempt();
+    await settle();
+    expect(invoke).toHaveBeenCalledWith("cancel_join");
+    expect((queryClient.getQueryData(shareQueryKey(false)) as { join: unknown }).join).toBeNull();
+    expect(phase().kind).toBe("ready");
+  });
+
+  it("cancels a waiting request when the dialog is closed", async () => {
+    await ready();
+    queryClient.setQueryData(shareQueryKey(false), waitingStatus);
+    invoke.mockResolvedValue(null);
+    useShare.getState().close();
+    await settle();
+    expect(invoke).toHaveBeenCalledWith("cancel_join");
+    expect(useShare.getState().step).toEqual({ kind: "closed" });
+  });
+
+  it("does not call the backend on close when nothing is waiting", async () => {
+    await ready();
+    invoke.mockClear();
+    useShare.getState().close();
+    await settle();
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("tries again by cancelling and joining with the same country", async () => {
+    await ready();
+    useShare.getState().setCountry("br");
+    queryClient.setQueryData(shareQueryKey(false), waitingStatus);
+    invoke.mockResolvedValueOnce(null);
+    invoke.mockResolvedValueOnce(waitingStatus);
+    useShare.getState().tryAgain();
+    await settle();
+    await settle();
+    const commands = invoke.mock.calls.map(([cmd]) => cmd);
+    expect(commands.slice(-2)).toEqual(["cancel_join", "join_share"]);
+    expect(invoke).toHaveBeenLastCalledWith("join_share", { link: LINK, country: "br" });
+  });
+
+  it("asks for a new link by cancelling and clearing the input", async () => {
+    await ready();
+    queryClient.setQueryData(shareQueryKey(false), waitingStatus);
+    invoke.mockResolvedValue(null);
+    useShare.getState().newLink();
+    await settle();
+    await settle();
+    expect(invoke).toHaveBeenCalledWith("cancel_join");
+    expect(useShare.getState().step).toEqual({ kind: "open", text: "", phase: { kind: "idle" } });
+  });
+
+  it("previews an internet link as soon as it is valid", async () => {
+    const tunnel = `https://x.trycloudflare.com/${TOKEN}`;
+    invoke.mockResolvedValueOnce({ ...preview, reach: "internet" });
+    useShare.getState().open();
+    useShare.getState().setText(tunnel);
+    await settle();
+    expect(invoke).toHaveBeenCalledWith("preview_share", { link: tunnel });
+    expect(phase().kind).toBe("ready");
+  });
+});
+

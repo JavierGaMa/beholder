@@ -1,6 +1,6 @@
-import { useEffect, useId, useRef, type FormEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, type FormEvent } from "react";
 import clsx from "clsx";
-import { FileCode2, Loader2, SearchX, TriangleAlert, X } from "lucide-react";
+import { FileCode2, SearchX, TriangleAlert, X } from "lucide-react";
 import { Button } from "../../components/ui/Button";
 import { ErrorBox } from "../../components/ui/ErrorBox";
 import { Input } from "../../components/ui/Input";
@@ -11,6 +11,7 @@ import { useShareStatus } from "../../queries/share";
 import { useConnect, type ConnectStep } from "./connectStore";
 import { TeammateTab } from "./TeammateTab";
 import { useShare } from "./shareStore";
+import { Footer, IconDisc, Spinner } from "./wizardParts";
 
 const STEPS = ["1 Detect", "2 Choose", "3 Connect"];
 
@@ -56,16 +57,12 @@ function Steps({ active }: { active: number }) {
   );
 }
 
-function Footer({ children }: { children: ReactNode }) {
-  return <div className="flex items-center justify-end gap-2 border-t border-line px-4 py-3">{children}</div>;
-}
-
 function Detecting({ step }: { step: StepOf<"detecting"> }) {
   const close = useConnect((s) => s.close);
   return (
     <>
       <div role="status" className="flex flex-col items-center gap-3 px-6 py-8 text-center">
-        <Loader2 size={24} aria-hidden="true" className="animate-spin text-accent" />
+        <Spinner size={24} className="text-accent" />
         <p className="text-sm font-medium text-txt">Looking for local services…</p>
         <p className="max-w-full break-all font-mono text-[11px] text-muted">
           {`${step.address.replace(/\/$/, "")}${DISCOVERY_PATH}`}
@@ -203,10 +200,6 @@ function isCommandHint(hint: string) {
   return COMMAND_PREFIXES.some((prefix) => hint.startsWith(prefix));
 }
 
-function Spinner({ size }: { size?: number }) {
-  return <Loader2 size={size} aria-hidden="true" className="animate-spin" />;
-}
-
 function Address({ step }: { step: StepOf<"address"> }) {
   const address = useConnect((s) => s.address);
   const setAddress = useConnect((s) => s.setAddress);
@@ -220,9 +213,7 @@ function Address({ step }: { step: StepOf<"address"> }) {
   return (
     <div className="flex flex-col gap-4 px-4 py-5">
       <div className="flex flex-col items-center gap-2 text-center">
-        <span className="flex h-10 w-10 items-center justify-center rounded-full bg-surface-2 text-muted">
-          <SearchX size={18} aria-hidden="true" />
-        </span>
+        <IconDisc icon={SearchX} />
         <p className="text-sm font-medium text-txt">
           {step.found ? "Look at another address" : "No local services found"}
         </p>
@@ -268,9 +259,7 @@ function Invalid({ step }: { step: StepOf<"invalid"> }) {
     <>
       <div role="alert" className="flex flex-col gap-3 px-4 py-5">
         <div className="flex flex-col items-center gap-2 text-center">
-          <span className="flex h-10 w-10 items-center justify-center rounded-full bg-danger/14 text-danger">
-            <TriangleAlert size={18} aria-hidden="true" />
-          </span>
+          <IconDisc icon={TriangleAlert} tone="danger" />
           <p className="text-sm font-medium text-txt">{INVALID_TITLES[step.problem]}</p>
         </div>
         <ErrorBox message={step.message} />
@@ -310,9 +299,10 @@ export function ConnectWizard() {
   const ready = useShare((s) => s.step.kind === "open" && s.step.phase.kind === "ready");
   const { data } = useShareStatus(false);
   const connected = !!data && data.joined && data.state !== "ended";
+  const attempt = data?.join?.state ?? "none";
   const bodyRef = useRef<HTMLDivElement>(null);
   const teammate = step.kind === "teammate";
-  const focusKey = `${step.kind}:${ready}:${connected}`;
+  const focusKey = `${step.kind}:${ready}:${connected}:${attempt}`;
   useEffect(() => {
     bodyRef.current?.querySelector<HTMLElement>("[data-autofocus]")?.focus();
   }, [focusKey]);
@@ -322,7 +312,7 @@ export function ConnectWizard() {
   if (step.kind === "closed" || (teammate && shareClosed)) return null;
   const tab: Tab = teammate ? "teammate" : "mac";
   return (
-    <Modal open onClose={close} ariaLabel="Connect services" className="max-w-[480px]!">
+    <Modal open onClose={close} width={480} ariaLabel="Connect services" className="max-w-full!">
       <div ref={bodyRef} className="flex flex-col">
         <header className="flex flex-col gap-2 border-b border-line px-4 py-3">
           <div className="flex items-center gap-2">

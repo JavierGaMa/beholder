@@ -3,6 +3,7 @@ import { invoke } from "../../lib/tauri";
 import { queryClient } from "../../lib/query";
 import { toast } from "../../components/ui/toast";
 import type { ShareFailure, SharePreview, ShareStatus } from "../../store/types";
+import { shareQueryKey } from "../../queries/share";
 import { checkLink, LINK_MESSAGES } from "./share";
 
 export type JoinPhase =
@@ -22,6 +23,9 @@ interface ShareState {
   setCountry: (country: string) => void;
   join: () => void;
   retry: () => void;
+  cancelAttempt: () => void;
+  tryAgain: () => void;
+  newLink: () => void;
 }
 
 const CLOSED: JoinStep = { kind: "closed" };
@@ -36,6 +40,20 @@ function failureOf(error: unknown): ShareFailure {
 
 export function refreshShare() {
   void queryClient.invalidateQueries({ queryKey: ["share"] });
+}
+
+function attemptOpen(): boolean {
+  const data = queryClient.getQueryData<ShareStatus>(shareQueryKey(false));
+  return !!data?.join;
+}
+
+function clearAttempt(): Promise<void> {
+  queryClient.setQueryData<ShareStatus>(shareQueryKey(false), (data) =>
+    data ? { ...data, join: null } : data,
+  );
+  return invoke("cancel_join")
+    .then(refreshShare)
+    .catch((e) => toast(`Could not cancel the request: ${failureOf(e).message}`, "danger"));
 }
 
 export const useShare = create<ShareState>((set, get) => {
@@ -73,7 +91,11 @@ export const useShare = create<ShareState>((set, get) => {
     close: () => {
       run += 1;
       set({ step: CLOSED });
+      if (attemptOpen()) void clearAttempt();
     },
+    cancelAttempt: () => void clearAttempt(),
+    tryAgain: () => void clearAttempt().then(() => get().join()),
+    newLink: () => void clearAttempt().then(() => get().setText("")),
     setText: (text) => void check(text),
     setCountry: (country) => {
       const { step } = get();
@@ -93,8 +115,13 @@ export const useShare = create<ShareState>((set, get) => {
       open(text, { ...phase, joining: true });
       invoke<ShareStatus>("join_share", { link: text.trim(), country: phase.country })
         .then((status) => {
+          queryClient.setQueryData(shareQueryKey(false), status);
           refreshShare();
           if (id !== run) return;
+          if (status.join) {
+            open(text, { ...phase, joining: false });
+            return;
+          }
           set({ step: CLOSED });
           toast(`Joined ${status.name}`);
         })

@@ -1,7 +1,9 @@
 import type {
+  JoinStatus,
   RouteFileStatus,
   RouteHealth,
   RoutedTo,
+  ShareReach,
   SharePreview,
   ShareStatus,
   TrafficEvent,
@@ -86,6 +88,7 @@ export const ROUTE_MOCK_COMMANDS = [
   "preview_share",
   "join_share",
   "leave_share",
+  "cancel_join",
   "set_share_enabled",
   "set_share_country",
   "share_status",
@@ -320,13 +323,16 @@ const MOCK_SHARE_ROUTES = [
   { id: "storage", pathPrefix: "/v1/storage", health: "down" as const },
 ];
 
-function mockSharePreview(): SharePreview {
+const MOCK_APPROVAL_MS = 3000;
+
+function mockSharePreview(reach: ShareReach): SharePreview {
   const expiresAtMs = Date.now() + 462 * 60_000;
   return {
     name: "qa-bug-4412",
     description: "Cart total wrong with stacked promotions",
     host: "Javiers-MacBook",
-    address: "192.168.0.217:11900 \u00b7 \u2026cdef",
+    address: reach === "internet" ? "x.trycloudflare.com \u00b7 \u2026cdef" : "192.168.0.217:11900 \u00b7 \u2026cdef",
+    reach,
     expiresAtMs,
     remainingMs: 462 * 60_000,
     gateways: [
@@ -337,14 +343,17 @@ function mockSharePreview(): SharePreview {
 }
 
 function createShareMock(search: string) {
-  const start = new URLSearchParams(search).get("share");
+  const params = new URLSearchParams(search);
+  const start = params.get("share");
+  const reach: ShareReach = params.get("reach") === "internet" ? "internet" : "lan";
   const base = (): ShareStatus => {
-    const preview = mockSharePreview();
+    const preview = mockSharePreview(reach);
     return {
       joined: true,
       configError: null,
       state: "joined",
       endReason: null,
+      denyReason: null,
       reason: null,
       enabled: true,
       country: "mx",
@@ -353,12 +362,28 @@ function createShareMock(search: string) {
       description: preview.description,
       host: preview.host,
       address: preview.address,
+      reach,
       expiresAtMs: preview.expiresAtMs,
       remainingMs: preview.remainingMs,
       routes: MOCK_SHARE_ROUTES,
+      join: null,
     };
   };
+  const attempt = (state: JoinStatus["state"], denyReason: JoinStatus["denyReason"] = null): JoinStatus => ({
+    state,
+    name: "qa-bug-4412",
+    host: "Javiers-MacBook",
+    reach,
+    code: "482713",
+    denyReason,
+  });
   let status: ShareStatus | null = null;
+  let join: JoinStatus | null = null;
+  if (start === "waiting") join = attempt("awaitingApproval");
+  if (start === "denied") join = attempt("denied", "denied");
+  if (start === "removed") {
+    status = { ...base(), state: "denied", denyReason: "removed" };
+  }
   if (start === "joined") status = base();
   if (start === "unreachable") {
     status = { ...base(), state: "notReachable", reason: "timed out", routes: MOCK_SHARE_ROUTES.map((r) => ({ ...r, health: null })) };
@@ -366,16 +391,39 @@ function createShareMock(search: string) {
   if (start === "ended") {
     status = { ...base(), state: "ended", endReason: "expired", expiresAtMs: null, remainingMs: null, routes: [] };
   }
-  const none: ShareStatus = { ...base(), joined: false, state: null, routes: [], countries: [], country: null };
+  const none = (): ShareStatus => ({
+    ...base(),
+    joined: false,
+    state: null,
+    routes: [],
+    countries: [],
+    country: null,
+    reach: null,
+    join,
+  });
   return async function invoke(cmd: string, args: Record<string, unknown> = {}): Promise<unknown> {
     switch (cmd) {
       case "preview_share":
-        return mockSharePreview();
+        return mockSharePreview(reach);
       case "join_share":
+        if (params.get("approval") === "host") {
+          join = attempt("awaitingApproval");
+          const country = String(args.country ?? "mx");
+          setTimeout(() => {
+            if (join?.state !== "awaitingApproval") return;
+            join = null;
+            status = { ...base(), country };
+          }, MOCK_APPROVAL_MS);
+          return none();
+        }
         status = { ...base(), country: String(args.country ?? "mx") };
         return status;
+      case "cancel_join":
+        join = null;
+        return null;
       case "leave_share":
         status = null;
+        join = null;
         return null;
       case "set_share_enabled":
         if (status) status = { ...status, enabled: Boolean(args.enabled) };
@@ -384,7 +432,7 @@ function createShareMock(search: string) {
         if (status) status = { ...status, country: String(args.country) };
         return null;
       default:
-        return status ?? none;
+        return status ? { ...status, join } : none();
     }
   };
 }
@@ -437,7 +485,7 @@ export function createRoutesMock(search: string, delayMs = 700) {
     pickFile: () => (params.get("file") === "broken" ? "/mock/broken.json" : "/mock/chosen.json"),
     async invoke(cmd: string, args: Record<string, unknown> = {}): Promise<unknown> {
       if (SCREENMAP_MOCK_COMMANDS.includes(cmd)) return screenMap.invoke(cmd, args);
-      if (cmd.includes("share")) return share(cmd, args);
+      if (cmd.includes("share") || cmd === "cancel_join") return share(cmd, args);
       switch (cmd) {
         case "discover_routes":
           return discover(String(args.address));

@@ -1,13 +1,14 @@
-import type { RouteFileStatus, ShareStatus } from "../../store/types";
+import type { DenyReason, RouteFileStatus, ShareStatus } from "../../store/types";
 
 export type LinkCheck = "empty" | "shape" | "notPrivate" | "valid";
 
 export const LINK_MESSAGES: Record<"shape" | "notPrivate", string> = {
   shape: "This is not a share link from Cockpit",
-  notPrivate: "Share links only work with addresses on your local network",
+  notPrivate: "Share links only work on your local network or through a Cockpit internet link",
 };
 
 const TOKEN = /^[0-9a-f]{64}$/;
+const TUNNEL_HOST = /^[a-z0-9-]{1,63}\.trycloudflare\.com$/;
 
 function isPrivateIpv4(host: string): boolean {
   const parts = host.split(".");
@@ -18,11 +19,22 @@ function isPrivateIpv4(host: string): boolean {
   return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
 }
 
+function checkTunnel(rest: string): LinkCheck {
+  const slash = rest.indexOf("/");
+  if (slash < 0) return "shape";
+  const path = rest.slice(slash + 1);
+  const token = path.endsWith("/") ? path.slice(0, -1) : path;
+  if (!TOKEN.test(token)) return "shape";
+  return TUNNEL_HOST.test(rest.slice(0, slash)) ? "valid" : "notPrivate";
+}
+
 export function checkLink(input: string): LinkCheck {
   const text = input.trim();
   if (text === "") return "empty";
-  const rest = text.startsWith("http://") ? text.slice("http://".length) : null;
+  const secure = text.startsWith("https://");
+  const rest = secure ? text.slice("https://".length) : text.startsWith("http://") ? text.slice("http://".length) : null;
   if (rest === null || /[?#@\\\s\p{Cc}]/u.test(rest)) return "shape";
+  if (secure) return checkTunnel(rest);
   const slash = rest.indexOf("/");
   if (slash < 0) return "shape";
   const authority = rest.slice(0, slash);
@@ -57,6 +69,27 @@ export function peerName(status: Pick<ShareStatus, "host" | "address">): string 
   return status.host !== "" ? status.host : status.address.split(" ")[0];
 }
 
+export function denyMessage(reason: DenyReason, host: string): string {
+  const who = host !== "" ? host : "Your teammate";
+  if (reason === "removed") return `${who} removed you`;
+  if (reason === "denied") return `${who} didn't approve`;
+  return "The request expired";
+}
+
+export function codePairs(code: string): string[] {
+  return code.match(/\d{1,2}/g) ?? [];
+}
+
+export function approvedNow(previous: ShareStatus | undefined | null, next: ShareStatus | undefined | null): boolean {
+  return (
+    previous?.join?.state === "awaitingApproval" &&
+    !!next &&
+    next.join === null &&
+    next.joined &&
+    next.state === "joined"
+  );
+}
+
 export function forwards(status: ShareStatus | undefined | null): status is ShareStatus {
   return !!status && status.joined && status.enabled && status.state !== "ended" && status.state !== null;
 }
@@ -84,6 +117,7 @@ export type ShareTone = "accent" | "warn" | "muted";
 
 export function shareTone(status: ShareStatus): ShareTone {
   if (status.state === "notReachable") return "warn";
+  if (status.state === "denied") return "muted";
   if (status.state === "ended" || !status.enabled) return "muted";
   return "accent";
 }

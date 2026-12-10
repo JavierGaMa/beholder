@@ -109,3 +109,32 @@ describe("screen map mock", () => {
     expect(apps.map((a) => a.app)).toEqual(["com.example.fleet"]);
   });
 });
+
+describe("share mock states", () => {
+  const status = async (search: string) => (await createRoutesMock(search, 0).invoke("share_status")) as Record<string, unknown>;
+
+  it("starts waiting for approval with a code", async () => {
+    const waiting = await status("?share=waiting");
+    expect(waiting.joined).toBe(false);
+    expect(waiting.join).toMatchObject({ state: "awaitingApproval", host: "Javiers-MacBook", code: "482713" });
+  });
+
+  it("starts with a request the host did not approve", async () => {
+    expect((await status("?share=denied")).join).toMatchObject({ state: "denied", denyReason: "denied" });
+  });
+
+  it("starts removed by the host while keeping the share row", async () => {
+    expect(await status("?share=removed")).toMatchObject({ joined: true, state: "denied", denyReason: "removed", join: null });
+  });
+
+  it("cancels a waiting request", async () => {
+    const mock = createRoutesMock("?share=waiting", 0);
+    await mock.invoke("cancel_join");
+    expect(((await mock.invoke("share_status")) as { join: unknown }).join).toBeNull();
+  });
+
+  it("reports an internet share when asked", async () => {
+    expect(await status("?share=joined&reach=internet")).toMatchObject({ reach: "internet" });
+    expect(await status("?share=joined")).toMatchObject({ reach: "lan" });
+  });
+});

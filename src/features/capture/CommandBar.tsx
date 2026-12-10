@@ -251,6 +251,7 @@ export function FloatingError({ message }: { message: string }) {
 
 export function sharedChipLabel(status: { state: string | null; name: string; host: string; address: string }): string {
   if (status.state === "notReachable") return `Shared \u00b7 can't reach ${peerName(status)}`;
+  if (status.state === "denied") return "Shared \u00b7 not connected";
   return `Shared \u00b7 ${status.name || peerName(status)}`;
 }
 
@@ -260,6 +261,7 @@ function SharedChip() {
     return null;
   }
   const unreachable = data.state === "notReachable";
+  const denied = data.state === "denied";
   return (
     <button
       type="button"
@@ -272,7 +274,9 @@ function SharedChip() {
         "press focus-ring h-6 min-w-0 max-w-56 shrink truncate whitespace-nowrap rounded-full border px-2.5 text-[11px] font-medium",
         unreachable
           ? "border-warn/30 bg-warn/10 text-warn"
-          : "border-accent/30 bg-accent/10 text-accent",
+          : denied
+            ? "border-line bg-surface-2 text-muted"
+            : "border-accent/30 bg-accent/10 text-accent",
       )}
     >
       {sharedChipLabel(data)}

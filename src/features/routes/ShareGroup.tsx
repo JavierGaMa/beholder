@@ -4,7 +4,8 @@ import { Users } from "lucide-react";
 import { Button } from "../../components/ui/Button";
 import { Toggle } from "../../components/ui/Toggle";
 import type { ShareStatus } from "../../store/types";
-import { formatRemaining, peerName, shareTone, type ShareTone } from "./share";
+import { Badge } from "../../components/ui/primitives";
+import { denyMessage, formatRemaining, peerName, shareTone, type ShareTone } from "./share";
 import { useConnect } from "./connectStore";
 import { leaveShare, setShareEnabled } from "./shareStore";
 
@@ -42,14 +43,15 @@ export function servicesSummary(status: ShareStatus): { label: string; dot: stri
 function ServicesChip({ status }: { status: ShareStatus }) {
   if (status.routes.length === 0) return null;
   const { label, dot, title } = servicesSummary(status);
+  const down = status.routes.some((r) => r.health === "down");
+  const up = status.routes.some((r) => r.health === "up");
   return (
-    <span
-      title={title}
-      className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-surface-2 px-2 py-0.5 text-[11px] font-medium text-txt"
-    >
-      <span aria-hidden="true" className={clsx("h-1.5 w-1.5 rounded-full", dot)} />
-      {label}
-    </span>
+    <Badge tone={down ? "warn" : up ? "ok" : "muted"} className="shrink-0">
+      <span title={title} className="inline-flex items-center">
+        <span aria-hidden="true" className={clsx("mr-1 h-1.5 w-1.5 rounded-full", dot)} />
+        {label}
+      </span>
+    </Badge>
   );
 }
 
@@ -59,6 +61,7 @@ export function ShareGroup({ status, updatedAt }: { status: ShareStatus; updated
   const peer = peerName(status);
   const broken = !status.joined;
   const ended = status.state === "ended";
+  const denied = status.state === "denied";
   const unreachable = status.state === "notReachable";
   const tone = TONES[broken ? "muted" : shareTone(status)];
   const remaining =
@@ -74,10 +77,16 @@ export function ShareGroup({ status, updatedAt }: { status: ShareStatus; updated
         </span>
         <div className="min-w-0 flex-1">
           <h3 className="truncate text-[12px] font-semibold text-txt">{status.name || "Shared environment"}</h3>
-          {!broken && !ended && !unreachable && (
+          {!broken && !ended && !denied && !unreachable && (
             <p className="truncate text-[11px] text-muted">
               {peer}
               {remaining !== null && <span className="font-mono">{` · ${remaining}`}</span>}
+              {status.reach === "internet" && " · over the internet"}
+            </p>
+          )}
+          {denied && (
+            <p className="truncate text-[11px] text-muted">
+              {denyMessage(status.denyReason ?? "removed", status.host)}
             </p>
           )}
           {unreachable && (
@@ -90,17 +99,21 @@ export function ShareGroup({ status, updatedAt }: { status: ShareStatus; updated
           )}
           {ended && <p className="truncate text-[11px] text-muted">{ENDED_MESSAGE}</p>}
         </div>
-        {!ended && !broken && <ServicesChip status={status} />}
-        {!ended && !broken && (
+        {!ended && !denied && !broken && <ServicesChip status={status} />}
+        {!ended && !denied && !broken && (
           <Toggle checked={status.enabled} onChange={setShareEnabled} label="Use the shared environment" />
         )}
-        {ended && (
+        {(ended || denied) && (
           <Button size="sm" variant="primary" onClick={paste}>
             Paste a new link
           </Button>
         )}
-        <Button size="sm" aria-label="Leave the shared environment" onClick={leaveShare}>
-          {ended || broken ? "Remove" : "Leave"}
+        <Button
+          size="sm"
+          aria-label={ended || denied || broken ? "Remove the shared environment" : "Leave the shared environment"}
+          onClick={leaveShare}
+        >
+          {ended || denied || broken ? "Remove" : "Leave"}
         </Button>
       </div>
       {status.configError && (

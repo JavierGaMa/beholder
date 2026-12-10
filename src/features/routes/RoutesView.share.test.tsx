@@ -53,6 +53,7 @@ function share(patch: Partial<ShareStatus> = {}): ShareStatus {
     configError: null,
     state: "joined",
     endReason: null,
+    denyReason: null,
     reason: null,
     enabled: true,
     country: "mx",
@@ -61,12 +62,14 @@ function share(patch: Partial<ShareStatus> = {}): ShareStatus {
     description: "Cart total wrong",
     host: "Javiers-MacBook",
     address: "192.168.0.217:11900 · …cdef",
+    reach: "lan",
     expiresAtMs,
     remainingMs: (7 * 60 + 42) * 60_000 + 30_000,
     routes: [
       { id: "carrito", pathPrefix: "/v1/micro-carrito", health: "up" },
       { id: "storage", pathPrefix: "/v1/storage", health: "down" },
     ],
+    join: null,
     ...patch,
   };
 }
@@ -211,6 +214,27 @@ describe("RoutesView with a shared environment", () => {
     expect(g).not.toContain("services");
   });
 
+  it("shows a removed device as a muted row that keeps blocking, with Remove and Paste a new link", () => {
+    const html = render(share({ state: "denied", denyReason: "removed", routes: share().routes.map((r) => ({ ...r, health: null })) }));
+    const g = group(html);
+    expect(g).toContain("Javiers-MacBook removed you");
+    expect(g).toContain(">Remove<");
+    expect(g).toContain(">Paste a new link<");
+    expect(g).toContain('aria-label="Remove the shared environment"');
+    expect(g).not.toContain("Use the shared environment");
+    expect(g).not.toContain("min left");
+    expect(g).not.toContain(">Leave<");
+    expect(g).not.toContain("border-warn/30");
+    expect(html).toContain(OVERRIDDEN_LABEL);
+  });
+
+  it("says over the internet only when the share is reached through a tunnel", () => {
+    expect(group(render(share({ reach: "internet" })))).toContain("over the internet");
+    expect(group(render(share({ reach: "lan" })))).not.toContain("over the internet");
+    expect(group(render(share({ reach: null })))).not.toContain("over the internet");
+    expect(group(render(share({ reach: "internet" })))).toContain("7 h 42 min left");
+  });
+
   it("shows the group even when no local route file is connected", () => {
     const html = render(share(), []);
     expect(html).toContain('aria-label="Shared environment"');
@@ -221,7 +245,8 @@ describe("RoutesView with a shared environment", () => {
     const html = render(share({ joined: false, state: null, configError: "[share] link in config.toml: This is not a share link from Cockpit", routes: [] }));
     expect(html).toContain("This is not a share link from Cockpit");
     expect(html).not.toContain("Use the shared environment");
-    expect(html).toContain('aria-label="Leave the shared environment"');
+    expect(html).toContain('aria-label="Remove the shared environment"');
+    expect(html).not.toContain('aria-label="Leave the shared environment"');
     expect(html).not.toMatch(/[0-9a-f]{64}/);
     expect(html).not.toContain("192.168");
   });

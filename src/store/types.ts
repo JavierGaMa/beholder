@@ -186,13 +186,27 @@ export interface ShareRouteStatus {
   health: RouteHealth | null;
 }
 
-export type ShareState = "joined" | "notReachable" | "ended";
+export type ShareState = "joined" | "notReachable" | "ended" | "denied";
+
+export type ShareReach = "lan" | "internet";
+
+export type DenyReason = "denied" | "removed" | "expired";
+
+export interface JoinStatus {
+  state: "awaitingApproval" | "denied";
+  name: string;
+  host: string;
+  reach: ShareReach;
+  code: string;
+  denyReason: "denied" | "expired" | null;
+}
 
 export interface ShareStatus {
   joined: boolean;
   configError: string | null;
   state: ShareState | null;
   endReason: "expired" | "stopped" | null;
+  denyReason: DenyReason | null;
   reason: string | null;
   enabled: boolean;
   country: string | null;
@@ -201,9 +215,11 @@ export interface ShareStatus {
   description: string;
   host: string;
   address: string;
+  reach: ShareReach | null;
   expiresAtMs: number | null;
   remainingMs: number | null;
   routes: ShareRouteStatus[];
+  join: JoinStatus | null;
 }
 
 export interface SharePreviewGateway {
@@ -216,12 +232,13 @@ export interface SharePreview {
   description: string;
   host: string;
   address: string;
+  reach: ShareReach;
   expiresAtMs: number;
   remainingMs: number;
   gateways: SharePreviewGateway[];
 }
 
 export interface ShareFailure {
-  kind: "invalidLink" | "notPrivate" | "notReachable" | "ended" | "unsupported" | "config";
+  kind: "invalidLink" | "notPrivate" | "notReachable" | "ended" | "unsupported" | "busy" | "config";
   message: string;
 }

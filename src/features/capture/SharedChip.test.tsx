@@ -26,6 +26,7 @@ function status(patch: Partial<ShareStatus> = {}): ShareStatus {
     configError: null,
     state: "joined",
     endReason: null,
+    denyReason: null,
     reason: null,
     enabled: true,
     country: "mx",
@@ -34,9 +35,11 @@ function status(patch: Partial<ShareStatus> = {}): ShareStatus {
     description: "",
     host: "Javiers-MacBook",
     address: "192.168.0.217:11900 · …cdef",
+    reach: "lan",
     expiresAtMs: 1,
     remainingMs: 1,
     routes: [],
+    join: null,
     ...patch,
   };
 }
@@ -87,5 +90,13 @@ describe("shared environment indicator in the command bar", () => {
     expect(sharedChipLabel({ state: "joined", name: "", host: "", address: "10.0.0.2:11900 · …cdef" })).toBe(
       "Shared · 10.0.0.2:11900",
     );
+  });
+
+  it("labels a denied share as not connected and mutes it", () => {
+    expect(sharedChipLabel({ state: "denied", name: "x", host: "h", address: "10.0.0.2:11900 · …cdef" })).toBe("Shared · not connected");
+    const html = render(status({ state: "denied", denyReason: "removed" }));
+    expect(html).toContain("Shared · not connected");
+    expect(html).toContain("text-muted");
+    expect(html).not.toContain("border-accent/30");
   });
 });

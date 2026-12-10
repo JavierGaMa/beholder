@@ -26,6 +26,7 @@ function previewOf(countries: string[]): SharePreview {
     description: "Cart total wrong with stacked promotions",
     host: "Javiers-MacBook",
     address: "192.168.0.217:11900 · …cdef",
+    reach: "lan",
     expiresAtMs: at,
     remainingMs: 1000,
     gateways: countries.map((country) => ({
@@ -44,6 +45,7 @@ function status(patch: Partial<ShareStatus> = {}): ShareStatus {
     configError: null,
     state: "joined",
     endReason: null,
+    denyReason: null,
     reason: null,
     enabled: true,
     country: "mx",
@@ -52,9 +54,11 @@ function status(patch: Partial<ShareStatus> = {}): ShareStatus {
     description: "",
     host: "Javiers-MacBook",
     address: "192.168.0.217:11900 · …cdef",
+    reach: "lan",
     expiresAtMs: at,
     remainingMs: 1000,
     routes: [],
+    join: null,
     ...patch,
   };
 }
@@ -120,9 +124,9 @@ describe("From a teammate tab", () => {
     const remote = render("x", {
       kind: "invalid",
       problem: "notPrivate",
-      message: "Share links only work with addresses on your local network",
+      message: "Share links only work on your local network or through a Cockpit internet link",
     });
-    expect(remote).toContain("Share links only work with addresses on your local network");
+    expect(remote).toContain("Share links only work on your local network or through a Cockpit internet link");
   });
 
   it("shows a spinner in the input row while the link is checked, keeping the input", () => {
@@ -141,7 +145,9 @@ describe("From a teammate tab", () => {
     expect(html).toContain("qa-bug-4412");
     expect(html).toContain("Javiers-MacBook · until 18:30");
     expect(html).toContain(">Change<");
-    expect(html).toContain("bg-accent/14");
+    expect(html).toContain("border-line bg-surface");
+    expect(html).not.toContain("bg-accent/14");
+    expect(html).not.toContain("over the internet");
     expect(joinButton(html)).not.toContain('disabled=""');
     expect(joinButton(html)).toContain("data-autofocus");
   });
@@ -163,8 +169,8 @@ describe("From a teammate tab", () => {
 
   it("lists the services as chips, green when up and grey when down", () => {
     const html = render(LINK, ready(["mx"]));
-    const up = html.match(/<li[^>]*bg-ok\/14[^>]*>.*?<\/li>/)?.[0] ?? "";
-    const down = html.match(/<li[^>]*bg-muted\/14[^>]*>.*?<\/li>/)?.[0] ?? "";
+    const up = html.match(/<li[^>]*>(?:(?!<\/li>).)*bg-ok\/14.*?<\/li>/)?.[0] ?? "";
+    const down = html.match(/<li[^>]*>(?:(?!<\/li>).)*bg-muted\/14.*?<\/li>/)?.[0] ?? "";
     expect(up).toContain("carrito");
     expect(up).toContain("running");
     expect(down).toContain("storage");
@@ -183,7 +189,8 @@ describe("From a teammate tab", () => {
     const cases: [ShareFailure["kind"], string][] = [
       ["notReachable", "Can't reach the shared environment (timed out)"],
       ["ended", "This share has ended"],
-      ["unsupported", "unsupported share protocol 2 (supported: 1)"],
+      ["unsupported", "unsupported share protocol 1 (supported: 2)"],
+      ["busy", "The host has too many requests waiting. Try again in a minute"],
     ];
     for (const [kind, message] of cases) {
       const html = render(LINK, failed(kind, message));
@@ -192,6 +199,7 @@ describe("From a teammate tab", () => {
       expect(joinButton(html), kind).toContain('disabled=""');
     }
     expect(render(LINK, failed("notReachable", "x"))).toContain(">Try again<");
+    expect(render(LINK, failed("busy", "x"))).toContain(">Try again<");
     expect(render(LINK, failed("ended", "x"))).not.toContain(">Try again<");
   });
 
@@ -225,5 +233,121 @@ describe("From a teammate tab", () => {
         </QueryClientProvider>,
       ),
     ).toBe("");
+  });
+  it("shows services without a running state before the host approves anything", () => {
+    const phase = ready(["mx"]) as Extract<JoinPhase, { kind: "ready" }>;
+    phase.preview = {
+      ...phase.preview,
+      gateways: [{ country: "mx", routes: [{ id: "carrito", pathPrefix: "/v1/micro-carrito", health: null }] }],
+    };
+    const html = render(LINK, phase);
+    expect(html).toContain("carrito");
+    expect(html).not.toContain("not running");
+    expect(html).not.toContain(">running<");
+  });
+
+  it("says over the internet on the preview of a tunnel share", () => {
+    const phase = ready(["mx"]) as Extract<JoinPhase, { kind: "ready" }>;
+    phase.preview = { ...phase.preview, reach: "internet" };
+    expect(render(LINK, phase)).toContain("Javiers-MacBook · until 18:30 · over the internet");
+  });
+});
+
+const attempt = (patch: Partial<NonNullable<ShareStatus["join"]>> = {}): ShareStatus =>
+  status({
+    joined: false,
+    state: null,
+    routes: [],
+    join: {
+      state: "awaitingApproval",
+      name: "qa-bug-4412",
+      host: "Javiers-MacBook",
+      reach: "lan",
+      code: "482713",
+      denyReason: null,
+      ...patch,
+    },
+  });
+
+describe("waiting for approval", () => {
+  it("replaces the card with the host, the share name, the code in pairs and Cancel", () => {
+    const html = render(LINK, ready(["mx"]), attempt());
+    expect(html).toContain("Waiting for Javiers-MacBook to approve");
+    expect(html).toContain("qa-bug-4412 · tell them this code");
+    expect(html).toContain('aria-label="Code 48 27 13"');
+    const pairs = [...html.matchAll(/<span[^>]*aria-hidden="true"[^>]*>(\d\d)<\/span>/g)].map((m) => m[1]);
+    expect(pairs).toEqual(["48", "27", "13"]);
+    expect(html).toContain("font-mono");
+    expect(html).toContain("lucide-hourglass");
+    expect(html).toContain('role="status"');
+    expect(html).not.toContain("Cart total wrong");
+    expect(html).not.toMatch(/<input/);
+    expect(html).not.toContain(">Join<");
+    expect(html).not.toContain(TOKEN);
+  });
+
+  it("focuses Cancel and keeps the footer like the other steps", () => {
+    const html = render(LINK, ready(["mx"]), attempt());
+    expect(html).toMatch(/<button[^>]*data-autofocus[^>]*>Cancel</);
+    expect(html).toContain("border-t border-line");
+  });
+
+  it("falls back to a neutral name when the host did not give one", () => {
+    expect(render(LINK, ready(["mx"]), attempt({ host: "" }))).toContain("Waiting for your teammate to approve");
+  });
+
+  it("shows no code line when the backend sent none", () => {
+    expect(render(LINK, ready(["mx"]), attempt({ code: "" }))).not.toContain('aria-label="Code');
+  });
+});
+
+describe("not approved", () => {
+  it("says the host did not approve and offers a new link instead of a retry", () => {
+    const html = render(LINK, ready(["mx"]), attempt({ state: "denied", denyReason: "denied" }));
+    expect(html).toContain("Javiers-MacBook didn't approve");
+    expect(html).toContain(">Ask for a new link<");
+    expect(html).not.toContain(">Try again<");
+    expect(html).toMatch(/<button[^>]*data-autofocus[^>]*>Ask for a new link</);
+    expect(html).toContain(">Cancel<");
+    expect(html).not.toContain("Waiting for");
+  });
+
+  it("says the request expired and offers Try again", () => {
+    const html = render(LINK, ready(["mx"]), attempt({ state: "denied", denyReason: "expired" }));
+    expect(html).toContain("The request expired");
+    expect(html).toMatch(/<button[^>]*data-autofocus[^>]*>Try again</);
+    expect(html).not.toContain("Ask for a new link");
+  });
+
+  it("uses a neutral icon, not an error box", () => {
+    const html = render(LINK, ready(["mx"]), attempt({ state: "denied", denyReason: "denied" }));
+    expect(html).not.toContain("bg-danger");
+    expect(html).not.toContain("text-danger");
+    expect(html).toContain("bg-surface-2");
+  });
+});
+
+describe("the dialog shell", () => {
+  it("uses the shared dialog width and one source switch", () => {
+    const html = render("", { kind: "idle" });
+    expect(html).toContain("width:480px");
+    expect(html).toContain("max-w-full!");
+    expect(html).toContain('aria-label="Source"');
+    expect(html).toContain('aria-label="Connect services"');
+    expect(html).toContain('aria-label="Close"');
+  });
+
+  it("puts Cancel before the primary action in a bordered footer in every state", () => {
+    for (const html of [
+      render("", { kind: "idle" }),
+      render(LINK, ready(["mx"])),
+      render(LINK, ready(["mx"]), attempt()),
+      render(LINK, ready(["mx"]), attempt({ state: "denied", denyReason: "denied" })),
+    ]) {
+      expect(html).toContain("flex items-center justify-end gap-2 border-t border-line px-4 py-3");
+      expect(html.indexOf(">Cancel<")).toBeGreaterThan(-1);
+    }
+    const join = render(LINK, ready(["mx"]));
+    expect(join.indexOf(">Cancel<")).toBeLessThan(join.indexOf(">Join<"));
   });
 });
