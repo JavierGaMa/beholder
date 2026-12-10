@@ -1,19 +1,25 @@
+use crate::device::{self, is_device_key};
 use crate::routes::Health;
 use crate::share_cache::{self, Loaded};
 use bh_core::share::{
-    self, classify_response, client_name, parse_share_link, transition, EndReason, Held,
-    LinkError, Manifest, Observation, ShareEndpoint, ShareLink, ShareRouting, ShareState,
-    CLIENT_ID_HEADER, CLIENT_NAME_HEADER, MANIFEST_BODY_CAP, MANIFEST_PATH, SHARE_HEADER,
+    self, classify_join, classify_response, client_name, join_step, parse_share_link, transition,
+    DenyReason, EndReason, Held, JoinAnswer, JoinCall, JoinStep, LinkError, Manifest, Observation,
+    Reach, ShareEndpoint, ShareLink, ShareRouting, ShareState, CLIENT_ID_HEADER,
+    CLIENT_NAME_HEADER, DEVICE_KEY_HEADER, DEVICE_NAME_MAX, JOIN_PATH, MANIFEST_BODY_CAP,
+    MANIFEST_PATH, SHARE_HEADER,
 };
 use bh_proxy::SharedRoutes;
 use serde::Serialize;
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 pub const POLL_INTERVAL: Duration = Duration::from_secs(15);
+pub const JOIN_POLL_INTERVAL: Duration = Duration::from_secs(2);
 const MANIFEST_TIMEOUT: Duration = Duration::from_secs(3);
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(2);
+const JOIN_BODY_CAP: usize = 4 * 1024;
 
 static CLIENT: OnceLock<Option<reqwest::Client>> = OnceLock::new();
 
@@ -30,10 +36,26 @@ fn client() -> Option<&'static reqwest::Client> {
         .as_ref()
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Identity {
     pub id: String,
     pub name: String,
+    pub device_name: String,
+    pub device_key: Option<String>,
+}
+
+impl fmt::Debug for Identity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Identity")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("device_name", &self.device_name)
+            .field(
+                "device_key",
+                &self.device_key.as_deref().map(device::mask_device_key),
+            )
+            .finish()
+    }
 }
 
 pub fn now_ms() -> i64 {
@@ -94,6 +116,17 @@ fn machine_name() -> String {
         .unwrap_or_default()
 }
 
+pub fn device_name(raw: &str) -> String {
+    let cleaned: String = raw.chars().filter(|c| !c.is_control()).collect();
+    let name: String = cleaned.trim().chars().take(DEVICE_NAME_MAX).collect();
+    let name = name.trim().to_string();
+    if name.is_empty() {
+        "Beholder".to_string()
+    } else {
+        name
+    }
+}
+
 pub fn load_identity(dir: &Path) -> Identity {
     let path = dir.join("client-id");
     let id = std::fs::read_to_string(&path)
@@ -106,10 +139,31 @@ pub fn load_identity(dir: &Path) -> Identity {
             let _ = std::fs::write(&path, &id);
             id
         });
+    let machine = machine_name();
     Identity {
         id,
-        name: client_name(&machine_name()),
+        name: client_name(&machine),
+        device_name: device_name(&machine),
+        device_key: bh_config::load_share(dir)
+            .ok()
+            .and_then(|share| share.device_key)
+            .filter(|key| is_device_key(key)),
     }
+}
+
+pub fn ensure_device_key(dir: &Path) -> Result<String, ShareFailure> {
+    let mut generated = None;
+    let (config, _) = bh_config::update_share(dir, |config| {
+        if !config.device_key.as_deref().is_some_and(is_device_key) {
+            generated = device::generate_device_key();
+            config.device_key = generated.clone();
+        }
+    })
+    .map_err(ShareFailure::config)?;
+    config
+        .device_key
+        .filter(|key| is_device_key(key))
+        .ok_or_else(|| ShareFailure::config("could not create a device key"))
 }
 
 struct Reply {
@@ -130,23 +184,42 @@ fn describe(error: &reqwest::Error) -> String {
     }
 }
 
+struct Call<'a> {
+    post: Option<String>,
+    path: &'a str,
+    timeout: Duration,
+    cap: usize,
+}
+
 async fn request(
     endpoint: &ShareEndpoint,
     identity: &Identity,
-    path: &str,
-    timeout: Duration,
-    cap: usize,
+    call: Call<'_>,
 ) -> Result<Reply, String> {
     let client = client().ok_or_else(|| "http client unavailable".to_string())?;
-    let url = format!("{}{path}", endpoint.root_url());
-    let mut response = client
-        .get(url)
-        .timeout(timeout)
-        .header(CLIENT_ID_HEADER, &identity.id)
-        .header(CLIENT_NAME_HEADER, &identity.name)
-        .send()
-        .await
-        .map_err(|e| describe(&e))?;
+    let url = format!("{}{}", endpoint.root_url(), call.path);
+    let mut builder = match call.post {
+        Some(_) => client.post(url),
+        None => client.get(url),
+    }
+    .timeout(call.timeout)
+    .header(CLIENT_ID_HEADER, &identity.id)
+    .header(CLIENT_NAME_HEADER, &identity.name);
+    if let Some(key) = identity
+        .device_key
+        .as_deref()
+        .and_then(|key| reqwest::header::HeaderValue::from_str(key).ok())
+    {
+        let mut key = key;
+        key.set_sensitive(true);
+        builder = builder.header(DEVICE_KEY_HEADER, key);
+    }
+    if let Some(body) = call.post {
+        builder = builder
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(body);
+    }
+    let mut response = builder.send().await.map_err(|e| describe(&e))?;
     let header = |name: &str| {
         response
             .headers()
@@ -160,7 +233,7 @@ async fn request(
     loop {
         match response.chunk().await {
             Ok(Some(chunk)) => {
-                if body.len() + chunk.len() > cap {
+                if body.len() + chunk.len() > call.cap {
                     too_large = true;
                     break;
                 }
@@ -179,9 +252,18 @@ async fn request(
     })
 }
 
+fn get(path: &str, timeout: Duration, cap: usize) -> Call<'_> {
+    Call {
+        post: None,
+        path,
+        timeout,
+        cap,
+    }
+}
+
 pub async fn fetch_observation(endpoint: &ShareEndpoint, identity: &Identity) -> Observation {
     let local = now_ms();
-    match request(endpoint, identity, MANIFEST_PATH, MANIFEST_TIMEOUT, MANIFEST_BODY_CAP).await {
+    match request(endpoint, identity, get(MANIFEST_PATH, MANIFEST_TIMEOUT, MANIFEST_BODY_CAP)).await {
         Err(reason) => Observation::Failure {
             reason,
             unsupported: false,
@@ -196,6 +278,37 @@ pub async fn fetch_observation(endpoint: &ShareEndpoint, identity: &Identity) ->
             &reply.body,
             reply.date.as_deref(),
             local,
+        ),
+    }
+}
+
+pub async fn join_call(
+    endpoint: &ShareEndpoint,
+    identity: &Identity,
+    share_id: &str,
+    post: bool,
+) -> JoinAnswer {
+    let Some(key) = identity.device_key.as_deref() else {
+        return JoinAnswer::Failure("no device key".into());
+    };
+    let body = post.then(|| {
+        serde_json::json!({ "deviceKey": key, "name": identity.device_name }).to_string()
+    });
+    let call = Call {
+        post: body,
+        path: JOIN_PATH,
+        timeout: MANIFEST_TIMEOUT,
+        cap: JOIN_BODY_CAP,
+    };
+    match request(endpoint, identity, call).await {
+        Err(reason) => JoinAnswer::Failure(reason),
+        Ok(reply) if reply.too_large => JoinAnswer::Failure("answer is too large".into()),
+        Ok(reply) => classify_join(
+            if post { JoinCall::Post } else { JoinCall::Get },
+            reply.status,
+            reply.share.as_deref(),
+            share_id,
+            &reply.body,
         ),
     }
 }
@@ -216,8 +329,8 @@ async fn probe_route(
     health: Option<&str>,
 ) -> Health {
     let path = format!("{base_path}{prefix}{}", health.unwrap_or(""));
-    match request(endpoint, identity, &path, HEALTH_TIMEOUT, 0).await {
-        Ok(reply) if reply.share.is_some() && reply.status != 502 => Health::Up,
+    match request(endpoint, identity, get(&path, HEALTH_TIMEOUT, 0)).await {
+        Ok(reply) if reply.share.is_some() && !matches!(reply.status, 401 | 403 | 502) => Health::Up,
         _ => Health::Down,
     }
 }
@@ -268,6 +381,7 @@ pub enum ShareFailure {
     NotReachable { message: String },
     Ended { message: String },
     Unsupported { message: String },
+    Busy { message: String },
     Config { message: String },
 }
 
@@ -297,6 +411,9 @@ fn failure_from(observation: Observation) -> ShareFailure {
         Observation::Gone(EndReason::Stopped) => ShareFailure::Ended {
             message: "This link no longer works. Ask your teammate for a new one".into(),
         },
+        Observation::Denied(_) => ShareFailure::NotReachable {
+            message: "Can't reach the shared environment (not approved)".into(),
+        },
         Observation::Failure {
             reason,
             unsupported: true,
@@ -305,6 +422,26 @@ fn failure_from(observation: Observation) -> ShareFailure {
             message: format!("Can't reach the shared environment ({reason})"),
         },
         Observation::Manifest { .. } => ShareFailure::NotReachable {
+            message: "Unexpected answer".into(),
+        },
+    }
+}
+
+fn join_failure(answer: JoinAnswer) -> ShareFailure {
+    match answer {
+        JoinAnswer::Gone(EndReason::Expired) => ShareFailure::Ended {
+            message: "This share has ended".into(),
+        },
+        JoinAnswer::Gone(EndReason::Stopped) => ShareFailure::Ended {
+            message: "This link no longer works. Ask your teammate for a new one".into(),
+        },
+        JoinAnswer::TooMany => ShareFailure::Busy {
+            message: "The host has too many requests waiting. Try again in a minute".into(),
+        },
+        JoinAnswer::Failure(reason) => ShareFailure::NotReachable {
+            message: format!("Can't reach the shared environment ({reason})"),
+        },
+        _ => ShareFailure::NotReachable {
             message: "Unexpected answer".into(),
         },
     }
@@ -330,6 +467,14 @@ pub fn parse_link(text: &str) -> Result<ShareLink, ShareFailure> {
     parse_share_link(text).map_err(ShareFailure::from)
 }
 
+fn reach_name(secure: bool) -> &'static str {
+    if secure {
+        Reach::Internet.as_str()
+    } else {
+        Reach::Lan.as_str()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct PreviewGateway {
@@ -344,6 +489,7 @@ pub struct SharePreview {
     pub description: String,
     pub host: String,
     pub address: String,
+    pub reach: &'static str,
     pub expires_at_ms: i64,
     pub remaining_ms: i64,
     pub gateways: Vec<PreviewGateway>,
@@ -352,23 +498,44 @@ pub struct SharePreview {
 pub async fn preview(link: &ShareLink, identity: &Identity) -> Result<SharePreview, ShareFailure> {
     let endpoint = link.endpoint();
     let held = fetch_for_join(&endpoint, identity).await?;
-    let mut gateways = Vec::new();
-    for gateway in &held.manifest.gateways {
-        gateways.push(PreviewGateway {
-            country: gateway.country.clone(),
-            routes: probe_gateway(&endpoint, identity, gateway).await,
-        });
-    }
     let manifest = &held.manifest;
+    let gateways = manifest
+        .gateways
+        .iter()
+        .map(|gateway| PreviewGateway {
+            country: gateway.country.clone(),
+            routes: gateway
+                .routes
+                .iter()
+                .map(|route| ShareRouteStatus {
+                    id: route.id.clone(),
+                    path_prefix: route.path_prefix.clone(),
+                    health: None,
+                })
+                .collect(),
+        })
+        .collect();
     Ok(SharePreview {
         name: manifest.name.clone(),
         description: manifest.description.clone(),
         host: manifest.host.clone(),
         address: endpoint.masked(),
+        reach: reach_name(endpoint.secure),
         expires_at_ms: manifest.expires_at_ms,
         remaining_ms: held.remaining_ms(now_ms()),
         gateways,
     })
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct JoinStatus {
+    pub state: &'static str,
+    pub name: String,
+    pub host: String,
+    pub reach: &'static str,
+    pub code: String,
+    pub deny_reason: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Default)]
@@ -378,6 +545,7 @@ pub struct ShareStatus {
     pub config_error: Option<String>,
     pub state: Option<&'static str>,
     pub end_reason: Option<&'static str>,
+    pub deny_reason: Option<&'static str>,
     pub reason: Option<String>,
     pub enabled: bool,
     pub country: Option<String>,
@@ -386,9 +554,11 @@ pub struct ShareStatus {
     pub description: String,
     pub host: String,
     pub address: String,
+    pub reach: Option<&'static str>,
     pub expires_at_ms: Option<i64>,
     pub remaining_ms: Option<i64>,
     pub routes: Vec<ShareRouteStatus>,
+    pub join: Option<JoinStatus>,
 }
 
 #[derive(Clone, Default)]
@@ -406,11 +576,29 @@ struct Active {
     display: Display,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Outcome {
+    Waiting,
+    Denied(DenyReason),
+}
+
+struct Attempt {
+    id: u64,
+    link: ShareLink,
+    country: Option<String>,
+    share_id: String,
+    display: Display,
+    started_ms: i64,
+    outcome: Outcome,
+}
+
 #[derive(Default)]
 struct Inner {
     identity: Option<Identity>,
     cache_dir: Option<PathBuf>,
     active: Option<Active>,
+    attempt: Option<Attempt>,
+    attempts: u64,
     config_error: Option<String>,
     generation: u64,
     version: u64,
@@ -419,6 +607,25 @@ struct Inner {
 pub struct ShareManager {
     table: SharedRoutes,
     inner: Mutex<Inner>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum JoinStart {
+    Approved(Held),
+    Waiting(u64),
+    Denied,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum JoinProgress {
+    Waiting,
+    Approved {
+        link: ShareLink,
+        country: Option<String>,
+        held: Box<Held>,
+    },
+    Denied(DenyReason),
+    Stale,
 }
 
 fn display_of(manifest: &Manifest) -> Display {
@@ -451,7 +658,14 @@ impl ShareManager {
     fn sync_table(&self, inner: &Inner) {
         let routing = inner.active.as_ref().filter(|a| a.enabled).and_then(|a| {
             let identity = inner.identity.as_ref()?;
-            ShareRouting::build(&a.endpoint, &a.state, a.country.as_deref(), &identity.id, &identity.name)
+            ShareRouting::build(
+                &a.endpoint,
+                &a.state,
+                a.country.as_deref(),
+                &identity.id,
+                &identity.name,
+                identity.device_key.as_deref().unwrap_or_default(),
+            )
         });
         self.table.write().unwrap_or_else(|e| e.into_inner()).share = routing;
     }
@@ -460,6 +674,16 @@ impl ShareManager {
         let mut inner = self.lock();
         inner.identity = Some(identity);
         self.sync_table(&inner);
+    }
+
+    pub fn set_device_key(&self, key: &str) {
+        let mut inner = self.lock();
+        if let Some(identity) = inner.identity.as_mut() {
+            if identity.device_key.as_deref() != Some(key) {
+                identity.device_key = Some(key.to_string());
+                self.sync_table(&inner);
+            }
+        }
     }
 
     pub fn set_cache_dir(&self, dir: PathBuf) {
@@ -487,6 +711,7 @@ impl ShareManager {
             state: ShareState::Joined(held),
             display,
         });
+        inner.attempt = None;
         inner.config_error = None;
         inner.bump();
         self.sync_table(&inner);
@@ -498,9 +723,125 @@ impl ShareManager {
             share_cache::remove(dir);
         }
         inner.active = None;
+        inner.attempt = None;
         inner.config_error = None;
         inner.bump();
         self.sync_table(&inner);
+    }
+
+    pub async fn request_join(
+        &self,
+        link: &ShareLink,
+        held: Held,
+        country: Option<String>,
+    ) -> Result<JoinStart, ShareFailure> {
+        let identity = self
+            .identity()
+            .ok_or_else(|| ShareFailure::config("identity is not ready"))?;
+        let endpoint = link.endpoint();
+        let share_id = held.manifest.share_id.clone();
+        let answer = join_call(&endpoint, &identity, &share_id, true).await;
+        match answer {
+            JoinAnswer::Approved => Ok(JoinStart::Approved(held)),
+            JoinAnswer::Pending => {
+                let id = self.begin_attempt(link, &held, country.clone(), Outcome::Waiting);
+                Ok(JoinStart::Waiting(id))
+            }
+            JoinAnswer::Denied => {
+                self.begin_attempt(link, &held, country, Outcome::Denied(DenyReason::Denied));
+                Ok(JoinStart::Denied)
+            }
+            other => Err(join_failure(other)),
+        }
+    }
+
+    fn begin_attempt(
+        &self,
+        link: &ShareLink,
+        held: &Held,
+        country: Option<String>,
+        outcome: Outcome,
+    ) -> u64 {
+        let mut inner = self.lock();
+        inner.attempts += 1;
+        let id = inner.attempts;
+        inner.attempt = Some(Attempt {
+            id,
+            link: link.clone(),
+            country,
+            share_id: held.manifest.share_id.clone(),
+            display: display_of(&held.manifest),
+            started_ms: now_ms(),
+            outcome,
+        });
+        inner.version += 1;
+        id
+    }
+
+    pub fn cancel_join(&self) {
+        let mut inner = self.lock();
+        if inner.attempt.take().is_some() {
+            inner.version += 1;
+        }
+    }
+
+    pub async fn poll_join(&self, id: u64) -> JoinProgress {
+        let (link, share_id, started, identity, country) = {
+            let inner = self.lock();
+            match (inner.attempt.as_ref(), inner.identity.clone()) {
+                (Some(a), Some(identity)) if a.id == id && a.outcome == Outcome::Waiting => (
+                    a.link.clone(),
+                    a.share_id.clone(),
+                    a.started_ms,
+                    identity,
+                    a.country.clone(),
+                ),
+                _ => return JoinProgress::Stale,
+            }
+        };
+        let endpoint = link.endpoint();
+        let answer = join_call(&endpoint, &identity, &share_id, false).await;
+        let step = join_step(started, &answer, now_ms());
+        let held = match step {
+            JoinStep::Approved => match fetch_for_join(&endpoint, &identity).await {
+                Ok(held) => Some(held),
+                Err(_) => {
+                    return if now_ms() - started >= bh_core::share::JOIN_TIMEOUT_MS {
+                        self.finish_attempt(id, DenyReason::Expired)
+                    } else {
+                        JoinProgress::Waiting
+                    }
+                }
+            },
+            _ => None,
+        };
+        match (step, held) {
+            (JoinStep::Approved, Some(held)) => {
+                let inner = self.lock();
+                if inner.attempt.as_ref().map(|a| a.id) != Some(id) {
+                    return JoinProgress::Stale;
+                }
+                JoinProgress::Approved {
+                    link,
+                    country,
+                    held: Box::new(held),
+                }
+            }
+            (JoinStep::Denied(reason), _) => self.finish_attempt(id, reason),
+            _ => JoinProgress::Waiting,
+        }
+    }
+
+    fn finish_attempt(&self, id: u64, reason: DenyReason) -> JoinProgress {
+        let mut inner = self.lock();
+        match inner.attempt.as_mut() {
+            Some(attempt) if attempt.id == id => {
+                attempt.outcome = Outcome::Denied(reason);
+                inner.version += 1;
+                JoinProgress::Denied(reason)
+            }
+            _ => JoinProgress::Stale,
+        }
     }
 
     pub fn set_enabled(&self, enabled: bool) {
@@ -541,6 +882,9 @@ impl ShareManager {
         parsed: Result<ShareLink, LinkError>,
     ) -> bool {
         let before = self.version();
+        if let Some(key) = config.device_key.as_deref().filter(|key| is_device_key(key)) {
+            self.set_device_key(key);
+        }
         let parsed = config.joined().then_some(parsed);
         let fetch = {
             let mut inner = self.lock();
@@ -668,12 +1012,18 @@ impl ShareManager {
             else {
                 return false;
             };
-            if matches!(active.state, ShareState::Ended(_)) {
+            if active.state.terminal() {
                 return false;
             }
             (active.endpoint.clone(), identity, inner.generation)
         };
-        let observation = fetch_observation(&endpoint, &identity).await;
+        let mut observation = fetch_observation(&endpoint, &identity).await;
+        if let Observation::Manifest { manifest, .. } = &observation {
+            let answer = join_call(&endpoint, &identity, &manifest.share_id, false).await;
+            if matches!(answer, JoinAnswer::Denied | JoinAnswer::Unknown) {
+                observation = Observation::Denied(DenyReason::Removed);
+            }
+        }
         let mut inner = self.lock();
         if inner.generation != generation {
             return false;
@@ -714,26 +1064,50 @@ impl ShareManager {
     pub async fn status(&self, with_health: bool) -> ShareStatus {
         let (mut status, probe) = {
             let inner = self.lock();
+            let join = inner.attempt.as_ref().map(|attempt| JoinStatus {
+                state: match attempt.outcome {
+                    Outcome::Waiting => "awaitingApproval",
+                    Outcome::Denied(_) => "denied",
+                },
+                name: attempt.display.name.clone(),
+                host: attempt.display.host.clone(),
+                reach: reach_name(attempt.link.secure),
+                code: inner
+                    .identity
+                    .as_ref()
+                    .and_then(|i| i.device_key.as_deref())
+                    .map(|key| device::pairing_code(key, &attempt.share_id))
+                    .unwrap_or_default(),
+                deny_reason: match attempt.outcome {
+                    Outcome::Denied(reason) => Some(reason.as_str()),
+                    Outcome::Waiting => None,
+                },
+            });
             let Some(active) = inner.active.as_ref() else {
                 return ShareStatus {
                     config_error: inner.config_error.clone(),
                     enabled: true,
+                    join,
                     ..ShareStatus::default()
                 };
             };
             let held = active.state.held();
             let gateway = held.and_then(|h| h.manifest.gateway(active.country.as_deref()));
-            let (state, end_reason, reason) = match &active.state {
-                ShareState::Joined(_) => ("joined", None, None),
-                ShareState::NotReachable { reason, .. } => ("notReachable", None, Some(reason.clone())),
-                ShareState::Ended(EndReason::Expired) => ("ended", Some("expired"), None),
-                ShareState::Ended(EndReason::Stopped) => ("ended", Some("stopped"), None),
+            let (state, end_reason, deny_reason, reason) = match &active.state {
+                ShareState::Joined(_) => ("joined", None, None, None),
+                ShareState::NotReachable { reason, .. } => {
+                    ("notReachable", None, None, Some(reason.clone()))
+                }
+                ShareState::Ended(EndReason::Expired) => ("ended", Some("expired"), None, None),
+                ShareState::Ended(EndReason::Stopped) => ("ended", Some("stopped"), None, None),
+                ShareState::Denied { reason, .. } => ("denied", None, Some(reason.as_str()), None),
             };
             let status = ShareStatus {
                 joined: true,
                 config_error: None,
                 state: Some(state),
                 end_reason,
+                deny_reason,
                 reason,
                 enabled: active.enabled,
                 country: gateway.map(|g| g.country.clone()),
@@ -744,6 +1118,7 @@ impl ShareManager {
                 description: active.display.description.clone(),
                 host: active.display.host.clone(),
                 address: active.endpoint.masked(),
+                reach: Some(reach_name(active.endpoint.secure)),
                 expires_at_ms: held.map(|h| h.manifest.expires_at_ms),
                 remaining_ms: held.map(|h| h.remaining_ms(now_ms())),
                 routes: gateway
@@ -758,6 +1133,7 @@ impl ShareManager {
                             .collect()
                     })
                     .unwrap_or_default(),
+                join,
             };
             let probe = match (with_health, gateway, inner.identity.clone()) {
                 (true, Some(gateway), Some(identity))
@@ -780,6 +1156,7 @@ impl ShareManager {
 mod tests {
     use super::*;
     use bh_core::share::SharePrefix;
+    use crate::device;
     use std::sync::Arc;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -825,6 +1202,7 @@ mod tests {
         fn endpoint(&self) -> ShareEndpoint {
             ShareEndpoint {
                 authority: format!("127.0.0.1:{}", self.port),
+                secure: false,
                 token: TOKEN.into(),
             }
         }
@@ -853,8 +1231,9 @@ mod tests {
 
     fn manifest_body(revision: u64, expires: &str) -> String {
         serde_json::json!({
-            "protocol": 1,
+            "protocol": 2,
             "kind": "beholder-share",
+            "reach": "lan",
             "shareId": SHARE_ID,
             "name": "qa-bug-4412",
             "description": "Cart total wrong",
@@ -925,10 +1304,14 @@ mod tests {
         }
     }
 
+    const KEY: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
     fn identity() -> Identity {
         Identity {
             id: "6f1c2c1e-0000-4000-8000-000000000001".into(),
             name: "Test-Machine".into(),
+            device_name: "Test Machine".into(),
+            device_key: Some(KEY.into()),
         }
     }
 
@@ -940,6 +1323,7 @@ mod tests {
             .port();
         ShareEndpoint {
             authority: format!("127.0.0.1:{port}"),
+            secure: false,
             token: TOKEN.into(),
         }
     }
@@ -952,11 +1336,7 @@ mod tests {
         let Observation::Manifest { manifest, offset_ms } = observation else {
             panic!("{observation:?}");
         };
-        let link = ShareLink {
-            host: "10.0.0.1".parse().unwrap(),
-            port: 1,
-            token: TOKEN.into(),
-        };
+        let link = ShareLink::lan("10.0.0.1".parse().unwrap(), 1, TOKEN);
         manager.adopt(&link, Held { manifest, offset_ms }, Some("mx".into()), true);
         manager.force_endpoint(endpoint.clone());
         (manager, table)
@@ -977,6 +1357,7 @@ mod tests {
                 Some(ShareState::NotReachable { .. }) => "notReachable",
                 Some(ShareState::Ended(EndReason::Expired)) => "expired",
                 Some(ShareState::Ended(EndReason::Stopped)) => "stopped",
+                Some(ShareState::Denied { .. }) => "denied",
                 None => "none",
             }
         }
@@ -1088,6 +1469,7 @@ mod tests {
         });
         let endpoint = ShareEndpoint {
             authority: format!("127.0.0.1:{port}"),
+            secure: false,
             token: TOKEN.into(),
         };
         let started = std::time::Instant::now();
@@ -1299,13 +1681,13 @@ mod tests {
             Err(ShareFailure::NotReachable { .. })
         ));
         let newer = Gateway::start(|_| {
-            let body = manifest_body(1, "2099-01-01T00:00:00Z").replace("\"protocol\":1", "\"protocol\":2");
+            let body = manifest_body(1, "2099-01-01T00:00:00Z").replace("\"protocol\":2", "\"protocol\":3");
             reply("200 OK", &format!("beholder-share: {SHARE_ID}\r\n"), &body)
         })
         .await;
         match fetch_for_join(&newer.endpoint(), &identity()).await {
             Err(ShareFailure::Unsupported { message }) => {
-                assert_eq!(message, "unsupported share protocol 2 (supported: 1)")
+                assert_eq!(message, "unsupported share protocol 3 (supported: 2)")
             }
             other => panic!("{other:?}"),
         }
@@ -1322,7 +1704,7 @@ mod tests {
         assert_eq!(
             parse_link(&format!("http://8.8.8.8:80/{TOKEN}")).unwrap_err(),
             ShareFailure::NotPrivate {
-                message: "Share links only work with addresses on your local network".into()
+                message: "Share links only work on your local network or through a Cockpit internet link".into()
             }
         );
     }
@@ -1357,6 +1739,7 @@ mod tests {
             link: link.clone(),
             country: Some("mx".into()),
             enabled: true,
+            device_key: Some(KEY.into()),
         };
         manager.force_endpoint(parse_link(&link).unwrap().endpoint());
         assert!(!manager.configure(&same).await);
@@ -1412,11 +1795,7 @@ mod tests {
 
     fn link_for(endpoint: &ShareEndpoint) -> ShareLink {
         let (host, port) = endpoint.authority.split_once(':').unwrap();
-        ShareLink {
-            host: host.parse().unwrap(),
-            port: port.parse().unwrap(),
-            token: endpoint.token.clone(),
-        }
+        ShareLink::lan(host.parse().unwrap(), port.parse().unwrap(), &endpoint.token)
     }
 
     fn joined_config() -> bh_config::ShareConfig {
@@ -1424,6 +1803,7 @@ mod tests {
             link: format!("http://10.0.0.1:1/{TOKEN}"),
             country: Some("mx".into()),
             enabled: true,
+            device_key: Some(KEY.into()),
         }
     }
 
@@ -1484,6 +1864,7 @@ mod tests {
         let dir = scratch("other");
         let other = ShareEndpoint {
             authority: "10.1.1.1:11900".into(),
+            secure: false,
             token: TOKEN.into(),
         };
         share_cache::store(&dir, &other, &held_for(3, &future()), now_ms());
@@ -1673,5 +2054,373 @@ mod tests {
         assert_eq!(manager.state_key(), "joined");
         assert!(!routing(&table).unwrap().unreachable);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn join_handler(
+        post: &'static str,
+        poll: Arc<Mutex<&'static str>>,
+        revision: u64,
+    ) -> impl Fn(&str) -> Vec<u8> + Send + Sync {
+        move |request: &str| {
+            let line = request.lines().next().unwrap_or_default();
+            let hdr = format!("beholder-share: {SHARE_ID}\r\n");
+            if line.starts_with("POST ") && line.contains(JOIN_PATH) {
+                return match post {
+                    "pending" => reply("202 Accepted", &hdr, r#"{"status":"pending"}"#),
+                    "approved" => reply("200 OK", &hdr, r#"{"status":"approved"}"#),
+                    "denied" => reply("403 Forbidden", &hdr, r#"{"error":"denied"}"#),
+                    "busy" => reply("429 Too Many Requests", &hdr, r#"{"error":"too_many_requests"}"#),
+                    _ => reply("400 Bad Request", &hdr, r#"{"error":"bad_request"}"#),
+                };
+            }
+            if line.contains(JOIN_PATH) {
+                return match *poll.lock().unwrap() {
+                    "pending" => reply("200 OK", &hdr, r#"{"status":"pending"}"#),
+                    "approved" => reply("200 OK", &hdr, r#"{"status":"approved"}"#),
+                    "denied" => reply("403 Forbidden", &hdr, r#"{"error":"denied"}"#),
+                    _ => reply("404 Not Found", &hdr, r#"{"error":"unknown_device"}"#),
+                };
+            }
+            if line.contains(MANIFEST_PATH) {
+                return reply(
+                    "200 OK",
+                    &format!("content-type: application/json\r\n{hdr}"),
+                    &manifest_body(revision, "2099-01-01T00:00:00Z"),
+                );
+            }
+            reply("200 OK", &hdr, "ok")
+        }
+    }
+
+    fn manager_for(gateway: &Gateway) -> (ShareManager, SharedRoutes, ShareLink) {
+        let table = SharedRoutes::default();
+        let manager = ShareManager::new(table.clone());
+        manager.set_identity(identity());
+        let link = link_for(&gateway.endpoint());
+        (manager, table, link)
+    }
+
+    async fn held_of(gateway: &Gateway) -> Held {
+        fetch_for_join(&gateway.endpoint(), &identity()).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn every_request_to_the_share_root_carries_the_device_key() {
+        let poll = Arc::new(Mutex::new("pending"));
+        let gateway = Gateway::start(join_handler("pending", poll, 1)).await;
+        let endpoint = gateway.endpoint();
+        fetch_observation(&endpoint, &identity()).await;
+        join_call(&endpoint, &identity(), SHARE_ID, true).await;
+        join_call(&endpoint, &identity(), SHARE_ID, false).await;
+        probe_route(&endpoint, &identity(), "/mx", "/v1/storage", None).await;
+        let requests = gateway.requests.lock().unwrap().clone();
+        assert_eq!(requests.len(), 4);
+        for request in requests {
+            let lower = request.to_ascii_lowercase();
+            assert!(lower.contains(&format!("\r\nbeholder-device-key: {KEY}\r\n")), "{lower}");
+        }
+    }
+
+    #[tokio::test]
+    async fn no_key_header_is_sent_before_a_key_exists() {
+        let gateway = Gateway::start(gateway_json(1, future())).await;
+        let mut anonymous = identity();
+        anonymous.device_key = None;
+        fetch_observation(&gateway.endpoint(), &anonymous).await;
+        let request = gateway.requests.lock().unwrap()[0].to_ascii_lowercase();
+        assert!(!request.contains("beholder-device-key"), "{request}");
+        assert_eq!(
+            join_call(&gateway.endpoint(), &anonymous, SHARE_ID, true).await,
+            JoinAnswer::Failure("no device key".into())
+        );
+    }
+
+    #[tokio::test]
+    async fn the_join_post_sends_the_key_and_the_device_name_as_json() {
+        let poll = Arc::new(Mutex::new("pending"));
+        let gateway = Gateway::start(join_handler("pending", poll, 1)).await;
+        let answer = join_call(&gateway.endpoint(), &identity(), SHARE_ID, true).await;
+        assert_eq!(answer, JoinAnswer::Pending);
+        let request = gateway.requests.lock().unwrap()[0].clone();
+        assert!(
+            request.starts_with(&format!("POST /{TOKEN}/.well-known/beholder-share/join HTTP/1.1")),
+            "{request}"
+        );
+        assert!(request.to_ascii_lowercase().contains("content-type: application/json"));
+        let body = request.split("\r\n\r\n").nth(1).unwrap();
+        let json: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(json["deviceKey"], KEY);
+        assert_eq!(json["name"], "Test Machine");
+    }
+
+    #[test]
+    fn device_names_are_trimmed_to_64_chars_and_never_empty() {
+        assert_eq!(device_name("Javier\u{2019}s MacBook\n"), "Javier\u{2019}s MacBook");
+        assert_eq!(device_name(&"a".repeat(100)).chars().count(), 64);
+        assert_eq!(device_name("  "), "Beholder");
+        assert_eq!(device_name(""), "Beholder");
+        assert_eq!(device_name("  x  "), "x");
+    }
+
+    #[test]
+    fn the_key_never_shows_in_debug_output_or_status() {
+        let debug = format!("{:?}", identity());
+        assert!(!debug.contains(KEY), "{debug}");
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let manager = ShareManager::new(SharedRoutes::default());
+        manager.set_identity(identity());
+        let status = rt.block_on(manager.status(false));
+        assert!(!serde_json::to_string(&status).unwrap().contains(KEY));
+    }
+
+    #[tokio::test]
+    async fn the_proxy_table_carries_the_key_and_never_prints_it() {
+        let gateway = Gateway::start(gateway_json(3, future())).await;
+        let (_manager, table) = manager(&gateway.endpoint()).await;
+        let routing = routing(&table).unwrap();
+        assert_eq!(routing.device_key, KEY);
+        assert!(!format!("{routing:?}").contains(KEY));
+    }
+
+    #[tokio::test]
+    async fn a_pending_join_waits_then_is_approved_and_adopted() {
+        let poll = Arc::new(Mutex::new("pending"));
+        let gateway = Gateway::start(join_handler("pending", poll.clone(), 2)).await;
+        let (manager, table, link) = manager_for(&gateway);
+        let held = held_of(&gateway).await;
+        let start = manager.request_join(&link, held, Some("mx".into())).await.unwrap();
+        let JoinStart::Waiting(id) = start else {
+            panic!("{start:?}");
+        };
+        let status = manager.status(false).await;
+        assert!(!status.joined);
+        let join = status.join.unwrap();
+        assert_eq!(join.state, "awaitingApproval");
+        assert_eq!(join.name, "qa-bug-4412");
+        assert_eq!(join.host, "Javiers-MacBook");
+        assert_eq!(join.reach, "lan");
+        assert_eq!(join.code, device::pairing_code(KEY, SHARE_ID));
+        assert_eq!(join.code.len(), 6);
+        assert!(routing(&table).is_none());
+
+        assert_eq!(manager.poll_join(id).await, JoinProgress::Waiting);
+        assert!(routing(&table).is_none());
+        *poll.lock().unwrap() = "approved";
+        let JoinProgress::Approved { link, country, held } = manager.poll_join(id).await else {
+            panic!("not approved");
+        };
+        assert_eq!(country.as_deref(), Some("mx"));
+        manager.adopt(&link, *held, country, true);
+        assert_eq!(manager.state_key(), "joined");
+        assert!(manager.status(false).await.join.is_none());
+        assert!(routing(&table).is_some());
+    }
+
+    #[tokio::test]
+    async fn an_already_approved_device_joins_at_once() {
+        let gateway = Gateway::start(join_handler("approved", Arc::new(Mutex::new("approved")), 2)).await;
+        let (manager, _table, link) = manager_for(&gateway);
+        let held = held_of(&gateway).await;
+        let start = manager.request_join(&link, held, None).await.unwrap();
+        assert!(matches!(start, JoinStart::Approved(_)));
+        assert!(manager.status(false).await.join.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_denied_post_is_a_terminal_attempt_that_never_routes() {
+        let gateway = Gateway::start(join_handler("denied", Arc::new(Mutex::new("denied")), 2)).await;
+        let (manager, table, link) = manager_for(&gateway);
+        let held = held_of(&gateway).await;
+        assert_eq!(
+            manager.request_join(&link, held, None).await.unwrap(),
+            JoinStart::Denied
+        );
+        let join = manager.status(false).await.join.unwrap();
+        assert_eq!(join.state, "denied");
+        assert_eq!(join.deny_reason, Some("denied"));
+        assert!(routing(&table).is_none());
+        manager.cancel_join();
+        assert!(manager.status(false).await.join.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_denial_while_waiting_and_a_forgotten_request_end_the_attempt() {
+        for (answer, reason) in [("denied", "denied"), ("unknown", "expired")] {
+            let poll = Arc::new(Mutex::new("pending"));
+            let gateway = Gateway::start(join_handler("pending", poll.clone(), 2)).await;
+            let (manager, _table, link) = manager_for(&gateway);
+            let held = held_of(&gateway).await;
+            let JoinStart::Waiting(id) = manager.request_join(&link, held, None).await.unwrap() else {
+                panic!("not waiting");
+            };
+            *poll.lock().unwrap() = answer;
+            assert!(matches!(manager.poll_join(id).await, JoinProgress::Denied(_)));
+            let join = manager.status(false).await.join.unwrap();
+            assert_eq!((join.state, join.deny_reason), ("denied", Some(reason)));
+            assert_eq!(manager.poll_join(id).await, JoinProgress::Stale);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_waiting_join_times_out_after_ten_minutes() {
+        let poll = Arc::new(Mutex::new("pending"));
+        let gateway = Gateway::start(join_handler("pending", poll, 2)).await;
+        let (manager, _table, link) = manager_for(&gateway);
+        let held = held_of(&gateway).await;
+        let JoinStart::Waiting(id) = manager.request_join(&link, held, None).await.unwrap() else {
+            panic!("not waiting");
+        };
+        manager.lock().attempt.as_mut().unwrap().started_ms = now_ms() - bh_core::share::JOIN_TIMEOUT_MS - 1;
+        assert_eq!(manager.poll_join(id).await, JoinProgress::Denied(DenyReason::Expired));
+        assert_eq!(manager.status(false).await.join.unwrap().deny_reason, Some("expired"));
+    }
+
+    #[tokio::test]
+    async fn cancelling_stops_the_attempt_and_stales_the_poller() {
+        let poll = Arc::new(Mutex::new("pending"));
+        let gateway = Gateway::start(join_handler("pending", poll, 2)).await;
+        let (manager, _table, link) = manager_for(&gateway);
+        let held = held_of(&gateway).await;
+        let JoinStart::Waiting(id) = manager.request_join(&link, held, None).await.unwrap() else {
+            panic!("not waiting");
+        };
+        let before = manager.version();
+        manager.cancel_join();
+        assert!(manager.version() > before);
+        assert!(manager.status(false).await.join.is_none());
+        assert_eq!(manager.poll_join(id).await, JoinProgress::Stale);
+    }
+
+    #[tokio::test]
+    async fn join_failures_map_to_specific_kinds() {
+        let busy = Gateway::start(join_handler("busy", Arc::new(Mutex::new("pending")), 2)).await;
+        let (manager, _t, link) = manager_for(&busy);
+        let held = held_of(&busy).await;
+        assert!(matches!(
+            manager.request_join(&link, held, None).await,
+            Err(ShareFailure::Busy { .. })
+        ));
+        let bad = Gateway::start(join_handler("bad", Arc::new(Mutex::new("pending")), 2)).await;
+        let (manager, _t, link) = manager_for(&bad);
+        let held = held_of(&bad).await;
+        assert!(matches!(
+            manager.request_join(&link, held, None).await,
+            Err(ShareFailure::NotReachable { .. })
+        ));
+        assert!(manager.status(false).await.join.is_none());
+    }
+
+    #[tokio::test]
+    async fn removal_is_noticed_by_the_poll_and_the_prefixes_fail_closed() {
+        let poll = Arc::new(Mutex::new("approved"));
+        let gateway = Gateway::start(join_handler("approved", poll.clone(), 3)).await;
+        let (manager, table) = manager(&gateway.endpoint()).await;
+        assert!(!manager.poll().await);
+        assert_eq!(manager.state_key(), "joined");
+        *poll.lock().unwrap() = "denied";
+        assert!(manager.poll().await);
+        assert_eq!(manager.state_key(), "denied");
+        let routing = routing(&table).unwrap();
+        assert!(routing.denied);
+        assert_eq!(routing.prefixes.len(), 2);
+        let status = manager.status(false).await;
+        assert_eq!((status.state, status.deny_reason), (Some("denied"), Some("removed")));
+        assert!(status.joined);
+        assert!(!manager.poll().await);
+        *poll.lock().unwrap() = "approved";
+        assert!(!manager.poll().await);
+        assert_eq!(manager.state_key(), "denied");
+    }
+
+    #[tokio::test]
+    async fn a_manifest_401_approval_required_also_removes_the_device() {
+        let gateway = Gateway::start(gateway_json(3, future())).await;
+        let (manager, table) = manager(&gateway.endpoint()).await;
+        gateway.script(|_| {
+            reply(
+                "401 Unauthorized",
+                &format!("beholder-share: {SHARE_ID}\r\n"),
+                r#"{"error":"approval_required"}"#,
+            )
+        });
+        assert!(manager.poll().await);
+        assert_eq!(manager.state_key(), "denied");
+        assert!(routing(&table).unwrap().denied);
+    }
+
+    #[tokio::test]
+    async fn a_denied_share_keeps_its_cache_so_a_restart_stays_closed() {
+        let dir = scratch("denied-cache");
+        let poll = Arc::new(Mutex::new("approved"));
+        let gateway = Gateway::start(join_handler("approved", poll.clone(), 3)).await;
+        let endpoint = gateway.endpoint();
+        let (manager, _table) = started(&dir);
+        manager
+            .configure_parsed(&joined_config(), Ok(link_for(&endpoint)))
+            .await;
+        assert_eq!(manager.state_key(), "joined");
+        *poll.lock().unwrap() = "denied";
+        manager.poll().await;
+        assert_eq!(manager.state_key(), "denied");
+        assert!(share_cache::path(&dir).exists());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn a_new_device_key_in_the_config_reaches_the_routing_table() {
+        let gateway = Gateway::start(gateway_json(3, future())).await;
+        let (manager, table) = manager(&gateway.endpoint()).await;
+        let other = "b".repeat(64);
+        manager.set_device_key(&other);
+        assert_eq!(routing(&table).unwrap().device_key, other);
+    }
+
+    #[test]
+    fn ensuring_a_device_key_creates_it_once_and_keeps_it() {
+        let dir = scratch("ensure-key");
+        let first = ensure_device_key(&dir).unwrap();
+        assert!(is_device_key(&first));
+        assert_eq!(ensure_device_key(&dir).unwrap(), first);
+        assert_eq!(load_identity(&dir).device_key.as_deref(), Some(first.as_str()));
+        let raw = std::fs::read_to_string(dir.join("config.toml")).unwrap();
+        assert!(raw.contains(&first));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn identity_without_a_stored_key_has_none_and_creates_no_config() {
+        let dir = scratch("identity-no-key");
+        assert_eq!(load_identity(&dir).device_key, None);
+        assert!(!dir.join("config.toml").exists());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn the_preview_lists_services_without_probing_them() {
+        let poll = Arc::new(Mutex::new("pending"));
+        let gateway = Gateway::start(join_handler("pending", poll, 2)).await;
+        let preview = preview(&link_for(&gateway.endpoint()), &identity()).await.unwrap();
+        assert_eq!(preview.reach, "lan");
+        assert_eq!(preview.gateways.len(), 2);
+        assert!(preview.gateways[0].routes.iter().all(|r| r.health.is_none()));
+        let lines = gateway.lines();
+        assert!(lines.iter().all(|l| !l.contains("/mx/v1/")), "{lines:?}");
+        assert!(!serde_json::to_string(&preview).unwrap().contains(KEY));
+    }
+
+    #[tokio::test]
+    async fn a_route_answering_401_is_down_not_up() {
+        let gateway = Gateway::start(|_| {
+            reply(
+                "401 Unauthorized",
+                &format!("beholder-share: {SHARE_ID}\r\n"),
+                r#"{"error":"approval_required"}"#,
+            )
+        })
+        .await;
+        assert_eq!(
+            probe_route(&gateway.endpoint(), &identity(), "/mx", "/v1/x", None).await,
+            Health::Down
+        );
     }
 }

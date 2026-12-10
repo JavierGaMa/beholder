@@ -5,7 +5,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 const FILE: &str = "share-cache.json";
-const VERSION: u64 = 1;
+const VERSION: u64 = 2;
 const FILE_CAP: u64 = (MANIFEST_BODY_CAP as u64) * 2;
 const OFFSET_REFRESH_MS: i64 = 5_000;
 

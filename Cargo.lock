@@ -500,6 +500,7 @@ dependencies = [
  "bh-config",
  "bh-core",
  "bh-proxy",
+ "getrandom 0.3.4",
  "reqwest 0.12.28",
  "serde",
  "serde_json",

@@ -6,8 +6,13 @@ use thiserror::Error;
 use time::format_description::well_known::{Rfc2822, Rfc3339};
 use time::OffsetDateTime;
 
-pub const SHARE_PROTOCOL: u64 = 1;
+pub const SHARE_PROTOCOL: u64 = 2;
 pub const MANIFEST_PATH: &str = "/.well-known/beholder-share";
+pub const JOIN_PATH: &str = "/.well-known/beholder-share/join";
+pub const DEVICE_KEY_HEADER: &str = "Beholder-Device-Key";
+pub const JOIN_TIMEOUT_MS: i64 = 10 * 60 * 1000;
+pub const DEVICE_NAME_MAX: usize = 64;
+const TUNNEL_SUFFIX: &str = ".trycloudflare.com";
 pub const MANIFEST_BODY_CAP: usize = 64 * 1024;
 pub const CLIENT_ID_HEADER: &str = "Beholder-Client-Id";
 pub const CLIENT_NAME_HEADER: &str = "Beholder-Client";
@@ -20,19 +25,28 @@ const CLIENT_NAME_MAX: usize = 64;
 pub enum LinkError {
     #[error("This is not a share link from Cockpit")]
     Shape,
-    #[error("Share links only work with addresses on your local network")]
+    #[error("Share links only work on your local network or through a Cockpit internet link")]
     NotPrivate,
 }
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct ShareEndpoint {
     pub authority: String,
+    pub secure: bool,
     pub token: String,
 }
 
 impl ShareEndpoint {
+    pub fn scheme(&self) -> &'static str {
+        if self.secure {
+            "https"
+        } else {
+            "http"
+        }
+    }
+
     pub fn root_url(&self) -> String {
-        format!("http://{}/{}", self.authority, self.token)
+        format!("{}://{}/{}", self.scheme(), self.authority, self.token)
     }
 
     pub fn root_path(&self) -> String {
@@ -57,15 +71,37 @@ impl fmt::Debug for ShareEndpoint {
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct ShareLink {
-    pub host: Ipv4Addr,
-    pub port: u16,
+    pub host: String,
+    pub port: Option<u16>,
+    pub secure: bool,
     pub token: String,
 }
 
 impl ShareLink {
+    pub fn lan(host: Ipv4Addr, port: u16, token: &str) -> Self {
+        ShareLink {
+            host: host.to_string(),
+            port: Some(port),
+            secure: false,
+            token: token.to_string(),
+        }
+    }
+
+    pub fn reach(&self) -> Reach {
+        if self.secure {
+            Reach::Internet
+        } else {
+            Reach::Lan
+        }
+    }
+
     pub fn endpoint(&self) -> ShareEndpoint {
         ShareEndpoint {
-            authority: format!("{}:{}", self.host, self.port),
+            authority: match self.port {
+                Some(port) => format!("{}:{port}", self.host),
+                None => self.host.clone(),
+            },
+            secure: self.secure,
             token: self.token.clone(),
         }
     }
@@ -77,12 +113,20 @@ impl fmt::Debug for ShareLink {
     }
 }
 
-pub fn parse_share_link(input: &str) -> Result<ShareLink, LinkError> {
-    let text = input.trim();
-    let rest = text.strip_prefix("http://").ok_or(LinkError::Shape)?;
-    if rest.contains(['?', '#', '@', '\\']) || rest.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return Err(LinkError::Shape);
-    }
+fn is_token(token: &str) -> bool {
+    token.len() == TOKEN_LEN && token.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+pub fn is_tunnel_host(host: &str) -> bool {
+    host.strip_suffix(TUNNEL_SUFFIX).is_some_and(|label| {
+        (1..=63).contains(&label.len())
+            && label
+                .bytes()
+                .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'))
+    })
+}
+
+fn parse_lan(rest: &str) -> Result<ShareLink, LinkError> {
     let (authority, path) = rest.split_once('/').ok_or(LinkError::Shape)?;
     let (host, port) = authority.rsplit_once(':').ok_or(LinkError::Shape)?;
     if host.is_empty() || port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
@@ -94,7 +138,7 @@ pub fn parse_share_link(input: &str) -> Result<ShareLink, LinkError> {
         .filter(|port| *port != 0)
         .ok_or(LinkError::Shape)?;
     let token = path.strip_suffix('/').unwrap_or(path);
-    if token.len() != TOKEN_LEN || !token.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+    if !is_token(token) {
         return Err(LinkError::Shape);
     }
     let host = host
@@ -102,16 +146,45 @@ pub fn parse_share_link(input: &str) -> Result<ShareLink, LinkError> {
         .ok()
         .filter(Ipv4Addr::is_private)
         .ok_or(LinkError::NotPrivate)?;
+    Ok(ShareLink::lan(host, port, token))
+}
+
+fn parse_tunnel(rest: &str) -> Result<ShareLink, LinkError> {
+    let (host, path) = rest.split_once('/').ok_or(LinkError::Shape)?;
+    let token = path.strip_suffix('/').unwrap_or(path);
+    if !is_token(token) {
+        return Err(LinkError::Shape);
+    }
+    if !is_tunnel_host(host) {
+        return Err(LinkError::NotPrivate);
+    }
     Ok(ShareLink {
-        host,
-        port,
+        host: host.to_string(),
+        port: None,
+        secure: true,
         token: token.to_string(),
     })
 }
 
+pub fn parse_share_link(input: &str) -> Result<ShareLink, LinkError> {
+    let text = input.trim();
+    let (secure, rest) = match text.strip_prefix("https://") {
+        Some(rest) => (true, rest),
+        None => (false, text.strip_prefix("http://").ok_or(LinkError::Shape)?),
+    };
+    if rest.contains(['?', '#', '@', '\\']) || rest.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(LinkError::Shape);
+    }
+    if secure {
+        parse_tunnel(rest)
+    } else {
+        parse_lan(rest)
+    }
+}
+
 #[derive(Debug, Error, PartialEq, Eq, Clone)]
 pub enum ManifestError {
-    #[error("unsupported share protocol {0} (supported: 1)")]
+    #[error("unsupported share protocol {0} (supported: 2)")]
     UnsupportedProtocol(String),
     #[error("invalid share manifest: {0}")]
     Invalid(String),
@@ -134,10 +207,27 @@ pub struct Gateway {
     pub routes: Vec<ManifestRoute>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Reach {
+    Lan,
+    Internet,
+}
+
+impl Reach {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Reach::Lan => "lan",
+            Reach::Internet => "internet",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Manifest {
     pub share_id: String,
+    pub reach: Reach,
     pub name: String,
     #[serde(default)]
     pub description: String,
@@ -272,6 +362,23 @@ pub enum EndReason {
     Stopped,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DenyReason {
+    Denied,
+    Removed,
+    Expired,
+}
+
+impl DenyReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DenyReason::Denied => "denied",
+            DenyReason::Removed => "removed",
+            DenyReason::Expired => "expired",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Held {
     pub manifest: Manifest,
@@ -283,13 +390,104 @@ pub enum ShareState {
     Joined(Held),
     NotReachable { held: Option<Held>, reason: String },
     Ended(EndReason),
+    Denied { held: Option<Held>, reason: DenyReason },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Observation {
     Manifest { manifest: Manifest, offset_ms: i64 },
     Gone(EndReason),
+    Denied(DenyReason),
     Failure { reason: String, unsupported: bool },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JoinCall {
+    Post,
+    Get,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JoinAnswer {
+    Pending,
+    Approved,
+    Denied,
+    Unknown,
+    TooMany,
+    Gone(EndReason),
+    Failure(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JoinStep {
+    Waiting,
+    Approved,
+    Denied(DenyReason),
+}
+
+fn error_code(body: &[u8]) -> Option<String> {
+    serde_json::from_slice::<serde_json::Value>(body)
+        .ok()?
+        .get("error")?
+        .as_str()
+        .map(str::to_string)
+}
+
+fn status_word(body: &[u8]) -> Option<String> {
+    serde_json::from_slice::<serde_json::Value>(body)
+        .ok()?
+        .get("status")?
+        .as_str()
+        .map(str::to_string)
+}
+
+pub fn classify_join(
+    call: JoinCall,
+    status: u16,
+    share_header: Option<&str>,
+    expected_share_id: &str,
+    body: &[u8],
+) -> JoinAnswer {
+    let failure = |reason: &str| JoinAnswer::Failure(reason.to_string());
+    match (status, share_header) {
+        (404, None) => return JoinAnswer::Gone(EndReason::Stopped),
+        (_, None) => return failure("the address did not answer as a share gateway"),
+        (_, Some(header)) if !header.eq_ignore_ascii_case(expected_share_id) => {
+            return failure("the address did not answer as a share gateway")
+        }
+        _ => {}
+    }
+    let code = error_code(body);
+    let word = status_word(body);
+    match (call, status) {
+        (_, 410) => JoinAnswer::Gone(EndReason::Expired),
+        (_, 403) if code.as_deref() == Some("denied") => JoinAnswer::Denied,
+        (_, 429) => JoinAnswer::TooMany,
+        (JoinCall::Post, 202) if word.as_deref() == Some("pending") => JoinAnswer::Pending,
+        (JoinCall::Post, 200) if word.as_deref() == Some("approved") => JoinAnswer::Approved,
+        (JoinCall::Get, 200) => match word.as_deref() {
+            Some("pending") => JoinAnswer::Pending,
+            Some("approved") => JoinAnswer::Approved,
+            _ => failure("unexpected answer"),
+        },
+        (JoinCall::Get, 404) if code.as_deref() == Some("unknown_device") => JoinAnswer::Unknown,
+        (_, other) => JoinAnswer::Failure(format!("unexpected status {other}")),
+    }
+}
+
+pub fn join_step(started_ms: i64, answer: &JoinAnswer, now_ms: i64) -> JoinStep {
+    match answer {
+        JoinAnswer::Approved => JoinStep::Approved,
+        JoinAnswer::Denied => JoinStep::Denied(DenyReason::Denied),
+        JoinAnswer::Unknown | JoinAnswer::Gone(_) => JoinStep::Denied(DenyReason::Expired),
+        JoinAnswer::Pending | JoinAnswer::TooMany | JoinAnswer::Failure(_) => {
+            if now_ms - started_ms >= JOIN_TIMEOUT_MS {
+                JoinStep::Denied(DenyReason::Expired)
+            } else {
+                JoinStep::Waiting
+            }
+        }
+    }
 }
 
 pub fn classify_response(
@@ -324,6 +522,12 @@ pub fn classify_response(
         },
         410 if share_header.is_some() => Observation::Gone(EndReason::Expired),
         404 if share_header.is_none() => Observation::Gone(EndReason::Stopped),
+        401 if share_header.is_some() && error_code(body).as_deref() == Some("approval_required") => {
+            Observation::Denied(DenyReason::Removed)
+        }
+        403 if share_header.is_some() && error_code(body).as_deref() == Some("denied") => {
+            Observation::Denied(DenyReason::Removed)
+        }
         other => failure(format!("unexpected status {other}")),
     }
 }
@@ -342,7 +546,7 @@ impl ShareState {
     pub fn held(&self) -> Option<&Held> {
         match self {
             ShareState::Joined(held) => Some(held),
-            ShareState::NotReachable { held, .. } => held.as_ref(),
+            ShareState::NotReachable { held, .. } | ShareState::Denied { held, .. } => held.as_ref(),
             ShareState::Ended(_) => None,
         }
     }
@@ -350,14 +554,22 @@ impl ShareState {
     pub fn forwards(&self) -> bool {
         !matches!(self, ShareState::Ended(_))
     }
+
+    pub fn terminal(&self) -> bool {
+        matches!(self, ShareState::Ended(_) | ShareState::Denied { .. })
+    }
 }
 
 pub fn transition(previous: &ShareState, observation: Observation, local_now_ms: i64) -> ShareState {
-    if let ShareState::Ended(_) = previous {
+    if previous.terminal() {
         return previous.clone();
     }
     match observation {
         Observation::Gone(reason) => ShareState::Ended(reason),
+        Observation::Denied(reason) => ShareState::Denied {
+            held: previous.held().cloned(),
+            reason,
+        },
         Observation::Manifest { manifest, offset_ms } => {
             let kept = previous
                 .held()
@@ -393,8 +605,11 @@ pub struct ShareRouting {
     pub base_path: String,
     pub prefixes: Vec<SharePrefix>,
     pub unreachable: bool,
+    pub denied: bool,
+    pub secure: bool,
     pub client_id: String,
     pub client_name: String,
+    pub device_key: String,
 }
 
 impl fmt::Debug for ShareRouting {
@@ -404,6 +619,7 @@ impl fmt::Debug for ShareRouting {
             .field("base_path", &self.base_path)
             .field("prefixes", &self.prefixes.len())
             .field("unreachable", &self.unreachable)
+            .field("denied", &self.denied)
             .finish()
     }
 }
@@ -415,6 +631,7 @@ pub struct ShareResolved {
     pub authority: String,
     pub path_and_query: String,
     pub unreachable: bool,
+    pub denied: bool,
 }
 
 impl ShareRouting {
@@ -424,6 +641,7 @@ impl ShareRouting {
         country: Option<&str>,
         client_id: &str,
         client_name: &str,
+        device_key: &str,
     ) -> Option<ShareRouting> {
         if !state.forwards() {
             return None;
@@ -445,8 +663,11 @@ impl ShareRouting {
                 })
                 .unwrap_or_default(),
             unreachable: matches!(state, ShareState::NotReachable { .. }),
+            denied: matches!(state, ShareState::Denied { .. }),
+            secure: endpoint.secure,
             client_id: client_id.to_string(),
             client_name: client_name.to_string(),
+            device_key: device_key.to_string(),
         })
     }
 
@@ -465,6 +686,7 @@ impl ShareRouting {
             authority: self.authority.clone(),
             path_and_query: format!("{}{}{}", self.root, self.base_path, path_and_query),
             unreachable: self.unreachable,
+            denied: self.denied,
         })
     }
 }
@@ -520,8 +742,10 @@ mod tests {
         let cases = [
             String::new(),
             "hello".into(),
-            format!("https://{good}/{TOKEN}"),
             format!("HTTP://{good}/{TOKEN}"),
+            format!("HTTPS://x.trycloudflare.com/{TOKEN}"),
+            format!("ftp://{good}/{TOKEN}"),
+            format!("http://x.trycloudflare.com/{TOKEN}"),
             format!("//{good}/{TOKEN}"),
             format!("http://192.168.0.217/{TOKEN}"),
             format!("http://192.168.0.217:/{TOKEN}"),
@@ -548,6 +772,93 @@ mod tests {
         }
     }
 
+    fn tunnel(host: &str) -> String {
+        format!("https://{host}/{TOKEN}")
+    }
+
+    #[test]
+    fn accepts_a_single_label_trycloudflare_link() {
+        for host in ["x.trycloudflare.com", "random-words-here.trycloudflare.com", "a1-b2.trycloudflare.com"] {
+            let parsed = parse_share_link(&tunnel(host)).unwrap_or_else(|e| panic!("{host}: {e}"));
+            let endpoint = parsed.endpoint();
+            assert_eq!(endpoint.authority, host);
+            assert!(endpoint.secure);
+            assert_eq!(parsed.reach(), Reach::Internet);
+            assert_eq!(endpoint.root_url(), format!("https://{host}/{TOKEN}"));
+            assert_eq!(parsed.token, TOKEN);
+        }
+        let long = format!("{}.trycloudflare.com", "a".repeat(63));
+        assert!(parse_share_link(&tunnel(&long)).is_ok());
+        assert!(parse_share_link(&format!("{}/", tunnel("x.trycloudflare.com"))).is_ok());
+        assert!(parse_share_link(&format!("  {}\n", tunnel("x.trycloudflare.com"))).is_ok());
+        assert_eq!(parse_share_link(&link("10.0.0.5:11900")).unwrap().reach(), Reach::Lan);
+    }
+
+    #[test]
+    fn rejects_every_other_host_for_https_links() {
+        let too_long = format!("{}.trycloudflare.com", "a".repeat(64));
+        let hosts = [
+            "trycloudflare.com",
+            ".trycloudflare.com",
+            "a.b.trycloudflare.com",
+            "x.trycloudflare.com.evil.com",
+            "x.trycloudflare.com.",
+            "xtrycloudflare.com",
+            "x.trycloudflare.co",
+            "x-trycloudflare.com",
+            "evil.com",
+            "x.trycloudflare.com:8443",
+            "x.trycloudflare.com:443",
+            "X.trycloudflare.com",
+            "x.TRYCLOUDFLARE.com",
+            "x_y.trycloudflare.com",
+            "x\u{e9}.trycloudflare.com",
+            "192.168.0.217:11900",
+            "192.168.0.217",
+            "localhost",
+            "example.com",
+            "[::1]",
+            "",
+            too_long.as_str(),
+        ];
+        for host in hosts {
+            assert_eq!(parse_share_link(&tunnel(host)), Err(LinkError::NotPrivate), "{host:?}");
+        }
+    }
+
+    #[test]
+    fn rejects_malformed_https_links_as_shape() {
+        let host = "x.trycloudflare.com";
+        let cases = [
+            "https://".to_string(),
+            format!("https://{host}"),
+            format!("https://{host}/"),
+            format!("https://{host}/{}", &TOKEN[..63]),
+            format!("https://{host}/{TOKEN}0"),
+            format!("https://{host}/{}", TOKEN.to_uppercase()),
+            format!("https://{host}/{TOKEN}/extra"),
+            format!("https://{host}/extra/{TOKEN}"),
+            format!("https://{host}//{TOKEN}"),
+            format!("https://{host}/{TOKEN}?x=1"),
+            format!("https://{host}/{TOKEN}#frag"),
+            format!("https://user@{host}/{TOKEN}"),
+            format!("https://user:pw@{host}/{TOKEN}"),
+            format!("https://{host}/{TOKEN} tail"),
+            format!("https://{host}\\{TOKEN}"),
+        ];
+        for case in cases {
+            assert_eq!(parse_share_link(&case), Err(LinkError::Shape), "{case:?}");
+        }
+    }
+
+    #[test]
+    fn tunnel_hosts_are_recognised_only_in_the_exact_shape() {
+        assert!(is_tunnel_host("abc-123.trycloudflare.com"));
+        assert!(!is_tunnel_host("abc.trycloudflare.com.evil.com"));
+        assert!(!is_tunnel_host("a.b.trycloudflare.com"));
+        assert!(!is_tunnel_host("trycloudflare.com"));
+    }
+
     #[test]
     fn shape_wins_over_privacy_and_messages_match_the_spec() {
         assert_eq!(
@@ -557,7 +868,7 @@ mod tests {
         assert_eq!(LinkError::Shape.to_string(), "This is not a share link from Cockpit");
         assert_eq!(
             LinkError::NotPrivate.to_string(),
-            "Share links only work with addresses on your local network"
+            "Share links only work on your local network or through a Cockpit internet link"
         );
     }
 
@@ -565,6 +876,9 @@ mod tests {
     fn masks_the_token_everywhere_it_can_be_printed() {
         let parsed = parse_share_link(&link("192.168.0.217:11900")).unwrap();
         assert_eq!(parsed.endpoint().masked(), "192.168.0.217:11900 \u{b7} \u{2026}cdef");
+        let tunnel = parse_share_link(&tunnel("x.trycloudflare.com")).unwrap();
+        assert_eq!(tunnel.endpoint().masked(), "x.trycloudflare.com \u{b7} \u{2026}cdef");
+        assert!(!format!("{tunnel:?}").contains(TOKEN));
         assert!(!format!("{parsed:?}").contains(TOKEN));
         assert!(!format!("{:?}", parsed.endpoint()).contains(TOKEN));
         let endpoint = parsed.endpoint();
@@ -573,8 +887,9 @@ mod tests {
 
     fn manifest_json() -> serde_json::Value {
         json!({
-            "protocol": 1,
+            "protocol": 2,
             "kind": "beholder-share",
+            "reach": "lan",
             "shareId": "b3f1c2d4e5f60718",
             "name": "qa-bug-4412",
             "description": "Cart total wrong",
@@ -620,15 +935,15 @@ mod tests {
 
     #[test]
     fn rejects_other_protocols_with_the_contract_message() {
-        for version in [2, 0, 7] {
+        for version in [1, 0, 3] {
             let error = with(|v| v["protocol"] = json!(version)).unwrap_err();
             assert_eq!(
                 error.to_string(),
-                format!("unsupported share protocol {version} (supported: 1)")
+                format!("unsupported share protocol {version} (supported: 2)")
             );
         }
         assert!(matches!(
-            with(|v| v["protocol"] = json!("1")),
+            with(|v| v["protocol"] = json!("2")),
             Err(ManifestError::Invalid(_))
         ));
         assert!(matches!(
@@ -658,6 +973,10 @@ mod tests {
             })),
             ("bad expiry", Box::new(|v| v["expiresAt"] = json!("tomorrow"))),
             ("bad health", Box::new(|v| v["gateways"][0]["routes"][0]["health"] = json!("h?x"))),
+            ("reach missing", Box::new(|v| {
+                v.as_object_mut().unwrap().remove("reach");
+            })),
+            ("reach unknown", Box::new(|v| v["reach"] = json!("wan"))),
             ("missing name", Box::new(|v| {
                 v.as_object_mut().unwrap().remove("name");
             })),
@@ -859,6 +1178,163 @@ mod tests {
         }
     }
 
+    #[test]
+    fn denied_is_terminal_and_keeps_what_was_held() {
+        let joined = ShareState::Joined(held(1, LATER, 0));
+        let denied = transition(&joined, Observation::Denied(DenyReason::Removed), NOW);
+        assert_eq!(
+            denied,
+            ShareState::Denied {
+                held: Some(held(1, LATER, 0)),
+                reason: DenyReason::Removed
+            }
+        );
+        for observation in [
+            fresh(9, LATER, 0),
+            failure("x"),
+            Observation::Gone(EndReason::Expired),
+            Observation::Denied(DenyReason::Denied),
+        ] {
+            assert_eq!(transition(&denied, observation, NOW), denied);
+        }
+        let lost = ShareState::NotReachable {
+            held: Some(held(1, LATER, 0)),
+            reason: "x".into(),
+        };
+        assert!(matches!(
+            transition(&lost, Observation::Denied(DenyReason::Removed), NOW),
+            ShareState::Denied { held: Some(_), .. }
+        ));
+    }
+
+    #[test]
+    fn a_denied_share_that_was_joined_keeps_routing_and_fails_closed() {
+        let endpoint = ShareEndpoint {
+            authority: "10.0.0.1:11900".into(),
+            secure: false,
+            token: TOKEN.into(),
+        };
+        let state = ShareState::Denied {
+            held: Some(held(1, LATER, 0)),
+            reason: DenyReason::Removed,
+        };
+        let routing = ShareRouting::build(&endpoint, &state, Some("mx"), "i", "n", "k").unwrap();
+        assert!(routing.denied && !routing.unreachable);
+        assert_eq!(routing.prefixes.len(), 2);
+        assert!(routing.resolve("/v1/storage/x").unwrap().denied);
+        let never = ShareState::Denied {
+            held: None,
+            reason: DenyReason::Denied,
+        };
+        let routing = ShareRouting::build(&endpoint, &never, None, "i", "n", "k").unwrap();
+        assert!(routing.prefixes.is_empty());
+    }
+
+    #[test]
+    fn approval_failures_on_gateway_calls_are_removals_and_other_401s_are_not() {
+        let id = Some("b3f1c2d4e5f60718");
+        assert_eq!(
+            classify_response(401, id, br#"{"error":"approval_required"}"#, None, 0),
+            Observation::Denied(DenyReason::Removed)
+        );
+        assert_eq!(
+            classify_response(403, id, br#"{"error":"denied"}"#, None, 0),
+            Observation::Denied(DenyReason::Removed)
+        );
+        for (status, header, body) in [
+            (401, id, &br#"{"error":"unauthorized"}"#[..]),
+            (401, None, br#"{"error":"approval_required"}"#),
+            (403, id, br#"{"error":"forbidden"}"#),
+            (401, id, b""),
+        ] {
+            assert!(
+                matches!(classify_response(status, header, body, None, 0), Observation::Failure { .. }),
+                "{status}"
+            );
+        }
+    }
+
+    const SHARE: &str = "b3f1c2d4e5f60718";
+
+    fn join(call: JoinCall, status: u16, header: Option<&str>, body: &str) -> JoinAnswer {
+        classify_join(call, status, header, SHARE, body.as_bytes())
+    }
+
+    #[test]
+    fn classifies_join_posts_per_the_contract() {
+        let post = |status, header, body| join(JoinCall::Post, status, header, body);
+        assert_eq!(post(202, Some(SHARE), r#"{"status":"pending"}"#), JoinAnswer::Pending);
+        assert_eq!(post(200, Some(SHARE), r#"{"status":"approved"}"#), JoinAnswer::Approved);
+        assert_eq!(post(403, Some(SHARE), r#"{"error":"denied"}"#), JoinAnswer::Denied);
+        assert_eq!(post(429, Some(SHARE), r#"{"error":"too_many_requests"}"#), JoinAnswer::TooMany);
+        assert_eq!(post(404, None, ""), JoinAnswer::Gone(EndReason::Stopped));
+        assert_eq!(post(410, Some(SHARE), "{}"), JoinAnswer::Gone(EndReason::Expired));
+        for (status, header, body) in [
+            (400, Some(SHARE), r#"{"error":"bad_request"}"#),
+            (202, Some(SHARE), "{}"),
+            (200, Some(SHARE), r#"{"status":"pending"}"#),
+            (202, None, r#"{"status":"pending"}"#),
+            (202, Some("0000000000000000"), r#"{"status":"pending"}"#),
+            (500, Some(SHARE), ""),
+        ] {
+            assert!(matches!(post(status, header, body), JoinAnswer::Failure(_)), "{status}");
+        }
+    }
+
+    #[test]
+    fn classifies_join_polls_per_the_contract() {
+        let get = |status, header, body| join(JoinCall::Get, status, header, body);
+        assert_eq!(get(200, Some(SHARE), r#"{"status":"pending"}"#), JoinAnswer::Pending);
+        assert_eq!(get(200, Some(SHARE), r#"{"status":"approved"}"#), JoinAnswer::Approved);
+        assert_eq!(get(403, Some(SHARE), r#"{"error":"denied"}"#), JoinAnswer::Denied);
+        assert_eq!(get(404, Some(SHARE), r#"{"error":"unknown_device"}"#), JoinAnswer::Unknown);
+        assert_eq!(get(404, None, ""), JoinAnswer::Gone(EndReason::Stopped));
+        assert!(matches!(get(200, Some(SHARE), "{}"), JoinAnswer::Failure(_)));
+        assert!(matches!(get(404, Some(SHARE), "{}"), JoinAnswer::Failure(_)));
+    }
+
+    #[test]
+    fn the_join_state_machine_waits_then_resolves() {
+        let start = 1_000;
+        let early = start + 1_000;
+        assert_eq!(join_step(start, &JoinAnswer::Pending, early), JoinStep::Waiting);
+        assert_eq!(join_step(start, &JoinAnswer::TooMany, early), JoinStep::Waiting);
+        assert_eq!(
+            join_step(start, &JoinAnswer::Failure("x".into()), early),
+            JoinStep::Waiting
+        );
+        assert_eq!(join_step(start, &JoinAnswer::Approved, early), JoinStep::Approved);
+        assert_eq!(
+            join_step(start, &JoinAnswer::Denied, early),
+            JoinStep::Denied(DenyReason::Denied)
+        );
+        assert_eq!(
+            join_step(start, &JoinAnswer::Unknown, early),
+            JoinStep::Denied(DenyReason::Expired)
+        );
+        assert_eq!(
+            join_step(start, &JoinAnswer::Gone(EndReason::Stopped), early),
+            JoinStep::Denied(DenyReason::Expired)
+        );
+    }
+
+    #[test]
+    fn the_join_times_out_after_ten_minutes_but_an_approval_still_wins() {
+        let start = 5_000;
+        let almost = start + JOIN_TIMEOUT_MS - 1;
+        let late = start + JOIN_TIMEOUT_MS;
+        assert_eq!(join_step(start, &JoinAnswer::Pending, almost), JoinStep::Waiting);
+        assert_eq!(
+            join_step(start, &JoinAnswer::Pending, late),
+            JoinStep::Denied(DenyReason::Expired)
+        );
+        assert_eq!(
+            join_step(start, &JoinAnswer::Failure("x".into()), late),
+            JoinStep::Denied(DenyReason::Expired)
+        );
+        assert_eq!(join_step(start, &JoinAnswer::Approved, late), JoinStep::Approved);
+    }
+
     fn body() -> Vec<u8> {
         manifest_json().to_string().into_bytes()
     }
@@ -915,11 +1391,11 @@ mod tests {
     #[test]
     fn an_unsupported_protocol_is_a_flagged_failure() {
         let mut value = manifest_json();
-        value["protocol"] = json!(2);
+        value["protocol"] = json!(1);
         assert_eq!(
             classify_response(200, Some("b3f1c2d4e5f60718"), value.to_string().as_bytes(), None, 0),
             Observation::Failure {
-                reason: "unsupported share protocol 2 (supported: 1)".into(),
+                reason: "unsupported share protocol 1 (supported: 2)".into(),
                 unsupported: true
             }
         );
@@ -936,6 +1412,7 @@ mod tests {
     fn routing(unreachable: bool) -> ShareRouting {
         let endpoint = ShareEndpoint {
             authority: "192.168.0.217:11900".into(),
+            secure: false,
             token: TOKEN.into(),
         };
         let state = if unreachable {
@@ -946,7 +1423,7 @@ mod tests {
         } else {
             ShareState::Joined(held(1, LATER, 0))
         };
-        ShareRouting::build(&endpoint, &state, Some("mx"), "id", "name").unwrap()
+        ShareRouting::build(&endpoint, &state, Some("mx"), "id", "name", "key").unwrap()
     }
 
     #[test]
@@ -989,9 +1466,10 @@ mod tests {
     fn routing_exists_for_joined_and_not_reachable_but_not_for_ended() {
         let endpoint = ShareEndpoint {
             authority: "10.0.0.1:11900".into(),
+            secure: false,
             token: TOKEN.into(),
         };
-        let build = |state: &ShareState| ShareRouting::build(&endpoint, state, None, "i", "n");
+        let build = |state: &ShareState| ShareRouting::build(&endpoint, state, None, "i", "n", "k");
         assert!(!build(&ShareState::Joined(held(1, LATER, 0))).unwrap().unreachable);
         assert!(routing(true).unreachable);
         assert!(build(&ShareState::Ended(EndReason::Expired)).is_none());

@@ -4,9 +4,9 @@ use std::io::ErrorKind;
 use std::path::Path;
 use toml_edit::{value, DocumentMut, Item, Table};
 
-const SHARE_DOC: &str = "\n# one shared environment at a time, joined from the Routes view;\n# link carries the credential, keep it private; empty link = not joined\n";
+const SHARE_DOC: &str = "\n# one shared environment at a time, joined from the Routes view;\n# link and device_key are credentials, keep them private; empty link = not joined;\n# device_key is generated once and identifies this Mac to the host\n";
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 pub struct ShareConfig {
     #[serde(default)]
     pub link: String,
@@ -14,6 +14,19 @@ pub struct ShareConfig {
     pub country: Option<String>,
     #[serde(default = "default_enabled")]
     pub enabled: bool,
+    #[serde(default)]
+    pub device_key: Option<String>,
+}
+
+impl std::fmt::Debug for ShareConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ShareConfig")
+            .field("link", &if self.joined() { "<set>" } else { "<empty>" })
+            .field("country", &self.country)
+            .field("enabled", &self.enabled)
+            .field("device_key", &self.device_key.as_ref().map(|_| "<set>"))
+            .finish()
+    }
 }
 
 fn default_enabled() -> bool {
@@ -26,6 +39,7 @@ impl Default for ShareConfig {
             link: String::new(),
             country: None,
             enabled: default_enabled(),
+            device_key: None,
         }
     }
 }
@@ -96,6 +110,14 @@ pub fn update_share(
         }
     }
     table.insert("enabled", value(next.enabled));
+    match &next.device_key {
+        Some(key) => {
+            table.insert("device_key", value(key.as_str()));
+        }
+        None => {
+            table.remove("device_key");
+        }
+    }
     if fresh {
         if let Some(created) = document.get_mut("share").and_then(Item::as_table_mut) {
             created.decor_mut().set_prefix(SHARE_DOC);
@@ -227,6 +249,42 @@ mod tests {
         let raw = std::fs::read_to_string(config_path(&dir)).unwrap();
         assert!(!raw.contains("0123456789abcdef"));
         assert!(!raw.contains("country"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    const KEY: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+    #[test]
+    fn the_device_key_is_stored_next_to_the_link_and_survives_leaving() {
+        let dir = scratch("device-key");
+        update_share(&dir, |s| s.device_key = Some(KEY.into())).unwrap();
+        assert_eq!(load_share(&dir).unwrap().device_key.as_deref(), Some(KEY));
+        update_share(&dir, |s| s.link = LINK.into()).unwrap();
+        update_share(&dir, |s| {
+            s.link.clear();
+            s.country = None;
+        })
+        .unwrap();
+        let share = load_share(&dir).unwrap();
+        assert_eq!(share.device_key.as_deref(), Some(KEY));
+        assert!(!share.joined());
+        assert!(std::fs::read_to_string(config_path(&dir)).unwrap().contains("device_key"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_device_key_never_reaches_debug_output_or_the_typed_config() {
+        let dir = scratch("device-key-secret");
+        let (share, _) = update_share(&dir, |s| {
+            s.link = LINK.into();
+            s.device_key = Some(KEY.into());
+        })
+        .unwrap();
+        let debug = format!("{share:?}");
+        assert!(!debug.contains(KEY) && !debug.contains("0123456789abcdef"), "{debug}");
+        let ui = load(&dir).unwrap();
+        assert!(!toml::to_string(&ui).unwrap().contains(KEY));
+        assert!(!format!("{ui:?}").contains(KEY));
         std::fs::remove_dir_all(&dir).ok();
     }
 

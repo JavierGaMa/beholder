@@ -1,3 +1,4 @@
+pub mod device;
 pub mod discovery;
 pub mod routes;
 pub mod share;

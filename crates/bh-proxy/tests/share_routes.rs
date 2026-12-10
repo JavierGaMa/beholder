@@ -80,6 +80,7 @@ fn closed_port() -> u16 {
 fn routing(gateway_port: u16, unreachable: bool) -> ShareRouting {
     let endpoint = ShareEndpoint {
         authority: format!("127.0.0.1:{gateway_port}"),
+        secure: false,
         token: TOKEN.into(),
     };
     ShareRouting {
@@ -97,10 +98,15 @@ fn routing(gateway_port: u16, unreachable: bool) -> ShareRouting {
             },
         ],
         unreachable,
+        denied: false,
+        secure: false,
         client_id: "6f1c2c1e-0000-4000-8000-000000000001".into(),
         client_name: "Test-Machine".into(),
+        device_key: KEY.into(),
     }
 }
+
+const KEY: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 struct Harness {
     handle: ProxyHandle,
@@ -377,5 +383,99 @@ async fn websocket_upgrades_on_shared_prefixes_are_refused_not_sent_to_the_real_
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     assert!(real.is_untouched());
     assert!(gateway.is_untouched());
+    harness.handle.stop().await;
+}
+
+#[tokio::test]
+async fn the_device_key_is_sent_to_the_gateway_replacing_the_apps_and_never_recorded() {
+    let gateway = Upstream::start("shared").await;
+    let real = Upstream::start("real").await;
+    let harness = Harness::start(Some(routing(gateway.port, false)), None).await;
+    let url = format!("http://127.0.0.1:{}/v1/storage/blob", real.port);
+    harness
+        .client
+        .get(&url)
+        .header("beholder-device-key", "spoofed-by-the-app")
+        .send()
+        .await
+        .unwrap();
+    let received = gateway.only_request();
+    let lower = received.to_ascii_lowercase();
+    assert!(lower.contains(&format!("\r\nbeholder-device-key: {KEY}\r\n")), "{received}");
+    assert_eq!(lower.matches("beholder-device-key").count(), 1, "{received}");
+    assert!(!lower.contains("spoofed-by-the-app"));
+    let dump = format!("{:?}", harness.sink.events.lock().unwrap());
+    assert!(!dump.contains(KEY), "{dump}");
+    assert!(real.is_untouched());
+    harness.handle.stop().await;
+}
+
+#[tokio::test]
+async fn a_request_outside_the_share_never_gets_the_device_key() {
+    let gateway = Upstream::start("shared").await;
+    let real = Upstream::start("real").await;
+    let harness = Harness::start(Some(routing(gateway.port, false)), None).await;
+    let url = format!("http://127.0.0.1:{}/v1/other", real.port);
+    harness.client.get(&url).send().await.unwrap();
+    let received = real.only_request().to_ascii_lowercase();
+    assert!(!received.contains("beholder-device-key") && !received.contains(KEY), "{received}");
+    assert!(gateway.is_untouched());
+    harness.handle.stop().await;
+}
+
+#[tokio::test]
+async fn a_denied_share_fails_closed_without_reaching_the_gateway_or_the_real_destination() {
+    let gateway = Upstream::start("shared").await;
+    let real = Upstream::start("real").await;
+    let local = Upstream::start("local").await;
+    let mut denied = routing(gateway.port, false);
+    denied.denied = true;
+    let harness = Harness::start(Some(denied), Some(local.port)).await;
+    for path in ["/v1/storage/blob", "/v1/micro-carrito/x"] {
+        let url = format!("http://127.0.0.1:{}{path}", real.port);
+        let resp = harness.client.get(&url).send().await.unwrap();
+        assert_eq!(resp.status(), 502, "{path}");
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert!(gateway.is_untouched() && real.is_untouched() && local.is_untouched());
+    let events = harness.sink.events.lock().unwrap().clone();
+    let errors: Vec<String> = events
+        .iter()
+        .filter_map(|e| match e {
+            TrafficEvent::ExchangeFailed { error, .. } => Some(error.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(errors.len(), 2);
+    assert!(errors.iter().all(|e| e.contains("no longer approved") && !e.contains(TOKEN) && !e.contains(KEY)));
+    harness.handle.stop().await;
+}
+
+#[tokio::test]
+async fn a_secure_share_is_spoken_to_over_tls_and_never_downgraded() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let seen = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let log = seen.clone();
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let mut buf = [0u8; 4096];
+            let n = socket.read(&mut buf).await.unwrap_or(0);
+            log.lock().unwrap().extend_from_slice(&buf[..n]);
+        }
+    });
+    let real = Upstream::start("real").await;
+    let mut secure = routing(port, false);
+    secure.secure = true;
+    let harness = Harness::start(Some(secure), None).await;
+    let url = format!("http://127.0.0.1:{}/v1/storage/blob", real.port);
+    let resp = harness.client.get(&url).send().await.unwrap();
+    assert_eq!(resp.status(), 502);
+    let bytes = seen.lock().unwrap().clone();
+    assert!(!bytes.is_empty());
+    assert_eq!(bytes[0], 0x16, "first bytes were not a TLS handshake");
+    let text = String::from_utf8_lossy(&bytes).to_ascii_lowercase();
+    assert!(!text.contains("get /") && !text.contains("beholder-device-key"));
+    assert!(real.is_untouched());
     harness.handle.stop().await;
 }

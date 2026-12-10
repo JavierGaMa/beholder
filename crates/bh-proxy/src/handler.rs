@@ -206,10 +206,12 @@ struct Forward {
     host: HeaderValue,
     routed: RoutedTo,
     client: Option<(HeaderValue, HeaderValue)>,
+    device_key: Option<HeaderValue>,
     failure: Option<&'static str>,
 }
 
 const SHARE_UNREACHABLE: &str = "shared environment is not reachable";
+const SHARE_DENIED: &str = "this device is no longer approved on the shared environment";
 const SHARE_WEBSOCKET: &str = "websockets are not supported through a shared environment";
 
 fn share_forward(
@@ -221,7 +223,7 @@ fn share_forward(
     let authority = resolved.authority.parse::<Authority>().ok()?;
     let host = HeaderValue::from_str(authority.as_str()).ok()?;
     let uri = hudsucker::hyper::Uri::builder()
-        .scheme("http")
+        .scheme(if share.secure { "https" } else { "http" })
         .authority(authority)
         .path_and_query(resolved.path_and_query)
         .build()
@@ -229,8 +231,17 @@ fn share_forward(
     let client = HeaderValue::from_str(&share.client_id)
         .ok()
         .zip(HeaderValue::from_str(&share.client_name).ok());
+    let device_key = HeaderValue::from_str(&share.device_key)
+        .ok()
+        .filter(|_| !share.device_key.is_empty())
+        .map(|mut value| {
+            value.set_sensitive(true);
+            value
+        });
     let failure = if websocket {
         Some(SHARE_WEBSOCKET)
+    } else if resolved.denied {
+        Some(SHARE_DENIED)
     } else if resolved.unreachable {
         Some(SHARE_UNREACHABLE)
     } else {
@@ -244,6 +255,7 @@ fn share_forward(
             target: resolved.target,
         },
         client,
+        device_key,
         failure,
     })
 }
@@ -295,6 +307,7 @@ fn resolve_forward(
             target: resolved.target,
         },
         client: None,
+        device_key: None,
         failure: None,
     })
 }
@@ -448,6 +461,9 @@ impl HttpHandler for RecordingHttpHandler {
                 if let Some((id, name)) = forward.client {
                     parts.headers.insert("beholder-client-id", id);
                     parts.headers.insert("beholder-client", name);
+                }
+                if let Some(key) = forward.device_key {
+                    parts.headers.insert("beholder-device-key", key);
                 }
             }
             None => apply_emulator_rewrite(&mut parts.uri, &mut parts.headers),

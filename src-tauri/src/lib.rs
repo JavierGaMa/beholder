@@ -223,6 +223,7 @@ pub fn run() {
             commands::routes::remove_route_file,
             commands::share::preview_share,
             commands::share::join_share,
+            commands::share::cancel_join,
             commands::share::leave_share,
             commands::share::set_share_enabled,
             commands::share::set_share_country,

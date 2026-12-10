@@ -1,5 +1,7 @@
 use crate::state::AppState;
-use bh_routes::share::{self, ShareFailure, SharePreview, ShareStatus};
+use bh_core::share::ShareLink;
+use bh_routes::share::{self, JoinProgress, JoinStart, ShareFailure, SharePreview, ShareStatus};
+use bh_core::share::Held;
 use tauri::{Emitter, Manager, State};
 
 pub const EVENT: &str = "share-changed";
@@ -8,12 +10,18 @@ fn config_dir(app: &tauri::AppHandle) -> Result<std::path::PathBuf, ShareFailure
     app.path().app_local_data_dir().map_err(ShareFailure::config)
 }
 
-fn identity(state: &AppState, dir: &std::path::Path) -> share::Identity {
-    state.share.identity().unwrap_or_else(|| {
+fn identity(state: &AppState, dir: &std::path::Path) -> Result<share::Identity, ShareFailure> {
+    let mut identity = state.share.identity().unwrap_or_else(|| {
         let identity = share::load_identity(dir);
         state.share.set_identity(identity.clone());
         identity
-    })
+    });
+    if identity.device_key.is_none() {
+        let key = share::ensure_device_key(dir)?;
+        state.share.set_device_key(&key);
+        identity.device_key = Some(key);
+    }
+    Ok(identity)
 }
 
 fn manager(app: &tauri::AppHandle) -> Option<std::sync::Arc<share::ShareManager>> {
@@ -65,8 +73,55 @@ pub async fn preview_share(
     link: String,
 ) -> Result<SharePreview, ShareFailure> {
     let parsed = share::parse_link(&link)?;
-    let who = identity(&state, &config_dir(&app)?);
+    let who = identity(&state, &config_dir(&app)?)?;
     share::preview(&parsed, &who).await
+}
+
+fn finish_join(
+    app: &tauri::AppHandle,
+    dir: &std::path::Path,
+    link: &ShareLink,
+    held: Held,
+    country: Option<String>,
+) -> Result<(), ShareFailure> {
+    let Some(state) = app.try_state::<AppState>() else {
+        return Ok(());
+    };
+    let chosen = held
+        .manifest
+        .gateway(country.as_deref())
+        .map(|gateway| gateway.country.clone());
+    let canonical = link.endpoint().root_url();
+    bh_config::update_share(dir, |config| {
+        config.link = canonical.clone();
+        config.country = chosen.clone();
+        config.enabled = true;
+    })
+    .map_err(ShareFailure::config)?;
+    state.share.adopt(link, held, chosen, true);
+    Ok(())
+}
+
+async fn drive_join(app: tauri::AppHandle, dir: std::path::PathBuf, id: u64) {
+    let Some(manager) = manager(&app) else {
+        return;
+    };
+    loop {
+        tokio::time::sleep(share::JOIN_POLL_INTERVAL).await;
+        match manager.poll_join(id).await {
+            JoinProgress::Waiting => {}
+            JoinProgress::Approved { link, country, held } => {
+                let _ = finish_join(&app, &dir, &link, *held, country);
+                announce(&app).await;
+                return;
+            }
+            JoinProgress::Denied(_) => {
+                announce(&app).await;
+                return;
+            }
+            JoinProgress::Stale => return,
+        }
+    }
 }
 
 #[tauri::command]
@@ -78,23 +133,32 @@ pub async fn join_share(
 ) -> Result<ShareStatus, ShareFailure> {
     let dir = config_dir(&app)?;
     let parsed = share::parse_link(&link)?;
-    let who = identity(&state, &dir);
+    let who = identity(&state, &dir)?;
     let held = share::fetch_for_join(&parsed.endpoint(), &who).await?;
     let chosen = held
         .manifest
         .gateway(country.as_deref())
         .map(|gateway| gateway.country.clone());
-    let canonical = parsed.endpoint().root_url();
-    bh_config::update_share(&dir, |config| {
-        config.link = canonical.clone();
-        config.country = chosen.clone();
-        config.enabled = true;
-    })
-    .map_err(ShareFailure::config)?;
-    state.share.adopt(&parsed, held, chosen, true);
+    match state.share.request_join(&parsed, held, chosen.clone()).await? {
+        JoinStart::Approved(held) => finish_join(&app, &dir, &parsed, held, chosen)?,
+        JoinStart::Waiting(id) => {
+            tauri::async_runtime::spawn(drive_join(app.clone(), dir, id));
+        }
+        JoinStart::Denied => {}
+    }
     let status = state.share.status(false).await;
     let _ = app.emit(EVENT, &status);
     Ok(status)
+}
+
+#[tauri::command]
+pub async fn cancel_join(
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<(), ShareFailure> {
+    state.share.cancel_join();
+    announce(&app).await;
+    Ok(())
 }
 
 #[tauri::command]
