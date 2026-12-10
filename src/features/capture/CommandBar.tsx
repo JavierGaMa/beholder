@@ -10,6 +10,8 @@ import { startCapture, stopCapture } from "./startCapture";
 import { useDeviceWizard } from "../devices/store";
 import { useCaptureHealthQuery, type CaptureCheckT } from "../../queries/captureHealth";
 import { useRoutesStatus } from "../../queries/routes";
+import { useShareStatus } from "../../queries/share";
+import { peerName } from "../routes/share";
 import type { AvdInfo } from "../../store/types";
 import { useTraffic } from "../../store/traffic";
 import { usePalette } from "../palette/store";
@@ -215,6 +217,8 @@ export function CommandBar() {
           />
         )}
 
+        <SharedChip />
+
         <LocalRoutesChip />
 
         <div data-tauri-drag-region className="h-full min-w-4 flex-1" />
@@ -242,6 +246,37 @@ export function FloatingError({ message }: { message: string }) {
     <div className="anim-pop-in absolute right-2 top-full z-40 w-80 max-w-[calc(100vw-1rem)] rounded-md bg-[var(--surface-2-solid)] shadow-[var(--shadow-3)]">
       <ErrorBox message={message} />
     </div>
+  );
+}
+
+export function sharedChipLabel(status: { state: string | null; name: string; host: string; address: string }): string {
+  if (status.state === "notReachable") return `Shared \u00b7 can't reach ${peerName(status)}`;
+  return `Shared \u00b7 ${status.name || peerName(status)}`;
+}
+
+function SharedChip() {
+  const { data } = useShareStatus(false);
+  if (!data || !data.joined || !data.enabled || data.state === "ended" || data.state === null) {
+    return null;
+  }
+  const unreachable = data.state === "notReachable";
+  return (
+    <button
+      type="button"
+      onClick={() => {
+        useTraffic.getState().setActiveView("routes");
+        useTraffic.getState().setSettingsOpen(false);
+      }}
+      title={`Requests to ${data.name || "the shared environment"} go to ${peerName(data)}`}
+      className={clsx(
+        "press focus-ring h-6 min-w-0 max-w-56 shrink truncate whitespace-nowrap rounded-full border px-2.5 text-[11px] font-medium",
+        unreachable
+          ? "border-warn/30 bg-warn/10 text-warn"
+          : "border-accent/30 bg-accent/10 text-accent",
+      )}
+    >
+      {sharedChipLabel(data)}
+    </button>
   );
 }
 

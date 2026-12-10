@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { DiscoveryResult } from "../../store/types";
 import type { ConnectStep } from "./connectStore";
 
@@ -12,6 +13,7 @@ vi.stubGlobal("localStorage", {
 
 const { ConnectWizard } = await import("./ConnectWizard");
 const { useConnect } = await import("./connectStore");
+const { useShare } = await import("./shareStore");
 
 const discovery: DiscoveryResult = {
   name: "local stack",
@@ -26,7 +28,11 @@ const discovery: DiscoveryResult = {
 function render(step: ConnectStep, address = "http://localhost:8090") {
   useConnect.setState({ step, address });
   Object.assign(useConnect.getInitialState(), { step, address });
-  return renderToStaticMarkup(<ConnectWizard />).replace(/&#x27;/g, "'");
+  return renderToStaticMarkup(
+    <QueryClientProvider client={new QueryClient()}>
+      <ConnectWizard />
+    </QueryClientProvider>,
+  ).replace(/&#x27;/g, "'");
 }
 
 const found = (selected: string | null, data = discovery): ConnectStep => ({
@@ -45,6 +51,30 @@ beforeEach(() => {
 describe("ConnectWizard", () => {
   it("renders nothing while closed", () => {
     expect(render({ kind: "closed" })).toBe("");
+  });
+
+  it("offers On this Mac and From a teammate as a radio group with the current one checked", () => {
+    const mac = render({ kind: "detecting", address: "http://localhost:8090" });
+    expect(mac).toContain('aria-label="Source"');
+    expect(mac).toMatch(/role="radio" aria-checked="true"[^>]*>On this Mac</);
+    expect(mac).toMatch(/role="radio" aria-checked="false"[^>]*>From a teammate</);
+    useShare.setState({ step: { kind: "open", text: "", phase: { kind: "idle" } } });
+    Object.assign(useShare.getInitialState(), { step: { kind: "open", text: "", phase: { kind: "idle" } } });
+    const teammate = render({ kind: "teammate" });
+    expect(teammate).toMatch(/role="radio" aria-checked="false"[^>]*>On this Mac</);
+    expect(teammate).toMatch(/role="radio" aria-checked="true"[^>]*>From a teammate</);
+    expect(teammate).not.toContain('aria-label="Progress"');
+    expect(teammate).toContain('aria-label="Link from Cockpit"');
+    expect(mac).toContain('aria-label="Progress"');
+  });
+
+  it("opens on From a teammate from openTeammate and on this Mac from open", () => {
+    useConnect.getState().openTeammate();
+    expect(useConnect.getState().step).toEqual({ kind: "teammate" });
+    expect(useShare.getState().step).toEqual({ kind: "open", text: "", phase: { kind: "idle" } });
+    useConnect.getState().close();
+    expect(useConnect.getState().step.kind).toBe("closed");
+    expect(useShare.getState().step.kind).toBe("closed");
   });
 
   it("shows the progress of a detection", () => {

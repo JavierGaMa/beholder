@@ -11,6 +11,7 @@ import {
   Pin,
   Plug,
   Route,
+  Share2,
   ShieldOff,
   RouteOff,
   Search,
@@ -134,6 +135,17 @@ export function buildPaletteCommands(handlers: PaletteHandlers): PaletteCommand[
         useTraffic.getState().setSettingsOpen(false);
         useTraffic.getState().setActiveView("routes");
         useConnect.getState().open();
+      },
+    },
+    {
+      id: "join-shared",
+      label: "Join shared environment",
+      section: "Actions",
+      icon: Share2,
+      run: () => {
+        useTraffic.getState().setSettingsOpen(false);
+        useTraffic.getState().setActiveView("routes");
+        useConnect.getState().openTeammate();
       },
     },
     {

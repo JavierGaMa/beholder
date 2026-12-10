@@ -3,6 +3,7 @@ import { ArrowRight, CircleCheck, FileCode2, Plug, RotateCcw, Route, Trash2 } fr
 import { qError } from "../../lib/query";
 import { useTraffic } from "../../store/traffic";
 import { useReloadRoutes, useRoutesStatus } from "../../queries/routes";
+import { useShareStatus } from "../../queries/share";
 import { Button } from "../../components/ui/Button";
 import { ErrorBox } from "../../components/ui/ErrorBox";
 import { Badge } from "../../components/ui/primitives";
@@ -11,6 +12,12 @@ import type { RouteFileStatus, RouteHealth, RouteStatus } from "../../store/type
 import { hitKey, routePill, totalHits, type RoutePill } from "./routes";
 import { useRoutes } from "./store";
 import { useConnect } from "./connectStore";
+import { ShareGroup } from "./ShareGroup";
+import { overriddenKeys } from "./share";
+
+export function overriddenLabel(name: string): string {
+  return `Overridden by ${name || "the shared environment"}`;
+}
 
 const PILLS: Record<RoutePill, { label: string; tone: "ok" | "danger" | "muted"; dot?: string }> = {
   healthy: { label: "Healthy", tone: "ok" },
@@ -46,17 +53,24 @@ function RouteRow({
   health,
   hits,
   files,
+  overridden,
 }: {
   files: RouteFileStatus[];
   route: RouteStatus;
   enabled: boolean;
   health: RouteHealth | undefined;
   hits: number;
+  overridden: string | null;
 }) {
   const setEnabled = useRoutes((s) => s.setEnabled);
   const pill = PILLS[routePill(enabled, health)];
   return (
-    <li className="grid grid-cols-[32px_minmax(80px,140px)_minmax(0,1fr)_14px_minmax(0,1fr)_96px_64px] items-center gap-3 px-3 py-2 text-[12px]">
+    <li
+      className={clsx(
+        "grid grid-cols-[32px_minmax(80px,140px)_minmax(0,1fr)_14px_minmax(0,1fr)_96px_64px] items-center gap-3 px-3 py-2 text-[12px]",
+        overridden !== null && "opacity-70",
+      )}
+    >
       <Toggle checked={enabled} onChange={(on) => setEnabled(route.key, on, files)} label={`Enable ${route.id}`} />
       <span className="truncate font-semibold text-txt" title={route.id}>
         {route.id}
@@ -66,13 +80,19 @@ function RouteRow({
         <span>{route.path_prefix}</span>
       </span>
       <ArrowRight size={14} aria-hidden="true" className="text-muted" />
-      <span className="min-w-0 truncate font-mono text-muted" title={route.target}>
-        {route.target}
-      </span>
-      <Badge tone={pill.tone} className="justify-self-start whitespace-nowrap">
-        {pill.dot && <span aria-hidden="true" className={clsx("mr-1 h-1.5 w-1.5 rounded-full", pill.dot)} />}
-        {pill.label}
-      </Badge>
+      {overridden !== null ? (
+        <span className="col-span-2 min-w-0 truncate text-muted">{overridden}</span>
+      ) : (
+        <>
+          <span className="min-w-0 truncate font-mono text-muted" title={route.target}>
+            {route.target}
+          </span>
+          <Badge tone={pill.tone} className="justify-self-start whitespace-nowrap">
+            {pill.dot && <span aria-hidden="true" className={clsx("mr-1 h-1.5 w-1.5 rounded-full", pill.dot)} />}
+            {pill.label}
+          </Badge>
+        </>
+      )}
       <span className="text-right font-mono tabular-nums text-muted">{plural(hits, "hit")}</span>
     </li>
   );
@@ -85,9 +105,13 @@ function RouteGroup({
   reloading,
   onReload,
   files,
+  overridden,
+  shareName,
 }: {
   files: RouteFileStatus[];
   file: RouteFileStatus;
+  overridden: Set<string>;
+  shareName: string;
   enabled: string[];
   health: Record<string, RouteHealth>;
   reloading: boolean;
@@ -132,6 +156,7 @@ function RouteGroup({
               enabled={enabled.includes(route.key)}
               health={health[route.key]}
               hits={hits.get(hitKey(route.id, route.target)) ?? 0}
+              overridden={overridden.has(route.key) ? overriddenLabel(shareName) : null}
             />
           ))}
         </ul>
@@ -200,6 +225,9 @@ export function RoutesView() {
   const disableAll = useRoutes((s) => s.disableAll);
   const connectServices = useConnect((s) => s.open);
   const chooseFile = useConnect((s) => s.chooseFile);
+  const shareQuery = useShareStatus(true);
+  const share = shareQuery.data?.joined || shareQuery.data?.configError ? shareQuery.data : undefined;
+  const overridden = overriddenKeys(files, share);
   const error = qError(query.error);
 
   if (error) {
@@ -215,7 +243,7 @@ export function RoutesView() {
   if (query.isPending) {
     return <div className="panel h-full p-6 text-[12px] text-muted">Loading routes...</div>;
   }
-  if (files.length === 0) return <RoutesEmpty />;
+  if (files.length === 0 && !share) return <RoutesEmpty />;
 
   return (
     <section aria-label="Routes" className="panel h-full overflow-y-auto">
@@ -243,6 +271,7 @@ export function RoutesView() {
           </Button>
         </div>
         <ConnectedBanner />
+        {share && <ShareGroup status={share} updatedAt={shareQuery.dataUpdatedAt} />}
         <div className="grid grid-cols-3 divide-x divide-line rounded-[10px] bg-surface-2">
           <Stat label="Local routes" value={`${summary.enabled}/${summary.total}`} />
           <Stat label="Rerouted requests" value={String(rerouted)} />
@@ -256,6 +285,8 @@ export function RoutesView() {
             enabled={enabled}
             health={health}
             reloading={reload.isPending}
+            overridden={overridden}
+            shareName={share?.name ?? ""}
             onReload={() => reload.mutate()}
           />
         ))}

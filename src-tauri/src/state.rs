@@ -59,10 +59,12 @@ pub struct AppState {
     pub host_rules: bh_proxy::SharedHostRules,
     pub host_stats: Arc<bh_proxy::HostStats>,
     pub route_catalog: AsyncMutex<Option<bh_routes::routes::RouteCatalog>>,
+    pub share: Arc<bh_routes::share::ShareManager>,
 }
 
 impl AppState {
     pub fn new(sink: Arc<BatchSink>) -> Self {
+        let routes = bh_proxy::SharedRoutes::default();
         AppState {
             runner: AsyncMutex::new(None),
             proxy: AsyncMutex::new(None),
@@ -74,7 +76,8 @@ impl AppState {
             guardian: AsyncMutex::new(None),
             taps: AsyncMutex::new(None),
             capture_lock: AsyncMutex::new(()),
-            routes: bh_proxy::SharedRoutes::default(),
+            share: Arc::new(bh_routes::share::ShareManager::new(routes.clone())),
+            routes,
             host_rules: bh_proxy::SharedHostRules::default(),
             host_stats: Arc::new(bh_proxy::HostStats::default()),
             route_catalog: AsyncMutex::new(None),

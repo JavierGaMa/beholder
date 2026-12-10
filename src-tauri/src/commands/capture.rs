@@ -68,6 +68,7 @@ async fn start_capture(
         .map(|c| c.routes.files.clone())
         .unwrap_or_default();
     state.refresh_routes(&route_files, true).await;
+    super::share::refresh(app).await;
     state.apply_host_rules(&cfg.map(|c| c.proxy).unwrap_or_default());
     state.host_stats.reset();
     let metro = bh_capture::start::metro_bypass(metro_cfg.port, metro_cfg.capture);

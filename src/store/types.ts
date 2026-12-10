@@ -179,3 +179,49 @@ export interface DeviceReport {
   tiers: TierStatus[];
   companion_desktop: boolean;
 }
+
+export interface ShareRouteStatus {
+  id: string;
+  pathPrefix: string;
+  health: RouteHealth | null;
+}
+
+export type ShareState = "joined" | "notReachable" | "ended";
+
+export interface ShareStatus {
+  joined: boolean;
+  configError: string | null;
+  state: ShareState | null;
+  endReason: "expired" | "stopped" | null;
+  reason: string | null;
+  enabled: boolean;
+  country: string | null;
+  countries: string[];
+  name: string;
+  description: string;
+  host: string;
+  address: string;
+  expiresAtMs: number | null;
+  remainingMs: number | null;
+  routes: ShareRouteStatus[];
+}
+
+export interface SharePreviewGateway {
+  country: string;
+  routes: ShareRouteStatus[];
+}
+
+export interface SharePreview {
+  name: string;
+  description: string;
+  host: string;
+  address: string;
+  expiresAtMs: number;
+  remainingMs: number;
+  gateways: SharePreviewGateway[];
+}
+
+export interface ShareFailure {
+  kind: "invalidLink" | "notPrivate" | "notReachable" | "ended" | "unsupported" | "config";
+  message: string;
+}

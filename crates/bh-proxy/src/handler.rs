@@ -205,6 +205,47 @@ struct Forward {
     uri: hudsucker::hyper::Uri,
     host: HeaderValue,
     routed: RoutedTo,
+    client: Option<(HeaderValue, HeaderValue)>,
+    failure: Option<&'static str>,
+}
+
+const SHARE_UNREACHABLE: &str = "shared environment is not reachable";
+const SHARE_WEBSOCKET: &str = "websockets are not supported through a shared environment";
+
+fn share_forward(
+    share: &bh_core::share::ShareRouting,
+    path_and_query: &str,
+    websocket: bool,
+) -> Option<Forward> {
+    let resolved = share.resolve(path_and_query)?;
+    let authority = resolved.authority.parse::<Authority>().ok()?;
+    let host = HeaderValue::from_str(authority.as_str()).ok()?;
+    let uri = hudsucker::hyper::Uri::builder()
+        .scheme("http")
+        .authority(authority)
+        .path_and_query(resolved.path_and_query)
+        .build()
+        .ok()?;
+    let client = HeaderValue::from_str(&share.client_id)
+        .ok()
+        .zip(HeaderValue::from_str(&share.client_name).ok());
+    let failure = if websocket {
+        Some(SHARE_WEBSOCKET)
+    } else if resolved.unreachable {
+        Some(SHARE_UNREACHABLE)
+    } else {
+        None
+    };
+    Some(Forward {
+        uri,
+        host,
+        routed: RoutedTo {
+            route_id: resolved.route_id,
+            target: resolved.target,
+        },
+        client,
+        failure,
+    })
 }
 
 fn resolve_forward(
@@ -212,7 +253,17 @@ fn resolve_forward(
     uri: &hudsucker::hyper::Uri,
     headers: &HeaderMap,
 ) -> Option<Forward> {
-    if is_websocket_upgrade(headers) {
+    let websocket = is_websocket_upgrade(headers);
+    let path_and_query = uri.path_and_query().map_or("/", |pq| pq.as_str());
+    {
+        let active = routes.read().unwrap_or_else(|e| e.into_inner());
+        if let Some(share) = &active.share {
+            if let Some(forward) = share_forward(share, path_and_query, websocket) {
+                return Some(forward);
+            }
+        }
+    }
+    if websocket {
         return None;
     }
     let host = match uri.host() {
@@ -223,7 +274,6 @@ fn resolve_forward(
             .host()
             .to_string(),
     };
-    let path_and_query = uri.path_and_query().map_or("/", |pq| pq.as_str());
     let resolved = {
         let active = routes.read().unwrap_or_else(|e| e.into_inner());
         bh_core::resolve(&active.routes, &active.enabled, &host, path_and_query)?
@@ -244,6 +294,8 @@ fn resolve_forward(
             route_id: resolved.route_id,
             target: resolved.target,
         },
+        client: None,
+        failure: None,
     })
 }
 
@@ -344,7 +396,8 @@ impl HttpHandler for RecordingHttpHandler {
             },
         });
 
-        if !request_failed && is_websocket_upgrade(&parts.headers) {
+        let share_failure = forward.as_ref().and_then(|f| f.failure);
+        if !request_failed && share_failure.is_none() && is_websocket_upgrade(&parts.headers) {
             let elapsed = self.start.map(|s| s.elapsed().as_millis() as u64);
             self.shared.sink.emit(TrafficEvent::ExchangeCompleted {
                 id,
@@ -380,10 +433,22 @@ impl HttpHandler for RecordingHttpHandler {
             return bad_gateway().into();
         }
 
+        if let Some(error) = share_failure {
+            self.shared.sink.emit(TrafficEvent::ExchangeFailed {
+                id,
+                error: error.to_string(),
+            });
+            return bad_gateway().into();
+        }
+
         match forward {
             Some(forward) => {
                 parts.uri = forward.uri;
                 parts.headers.insert("host", forward.host);
+                if let Some((id, name)) = forward.client {
+                    parts.headers.insert("beholder-client-id", id);
+                    parts.headers.insert("beholder-client", name);
+                }
             }
             None => apply_emulator_rewrite(&mut parts.uri, &mut parts.headers),
         }
@@ -398,6 +463,17 @@ impl HttpHandler for RecordingHttpHandler {
             while let Some(cause) = source {
                 error = format!("{error}: {cause}");
                 source = cause.source();
+            }
+            let root = self
+                .shared
+                .routes
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .share
+                .as_ref()
+                .map(|share| share.root.trim_start_matches('/').to_string());
+            if let Some(token) = root.filter(|token| !token.is_empty()) {
+                error = error.replace(&token, "redacted");
             }
             self.shared
                 .sink

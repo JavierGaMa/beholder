@@ -5,8 +5,12 @@ import { Button } from "../../components/ui/Button";
 import { ErrorBox } from "../../components/ui/ErrorBox";
 import { Input } from "../../components/ui/Input";
 import { Modal } from "../../components/ui/Modal";
+import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { Badge } from "../../components/ui/primitives";
+import { useShareStatus } from "../../queries/share";
 import { useConnect, type ConnectStep } from "./connectStore";
+import { TeammateTab } from "./TeammateTab";
+import { useShare } from "./shareStore";
 
 const STEPS = ["1 Detect", "2 Choose", "3 Connect"];
 
@@ -282,7 +286,15 @@ function Invalid({ step }: { step: StepOf<"invalid"> }) {
   );
 }
 
+type Tab = "mac" | "teammate";
+
+const TABS = [
+  { value: "mac", label: "On this Mac" },
+  { value: "teammate", label: "From a teammate" },
+] as const;
+
 function StepBody({ step }: { step: OpenStep }) {
+  if (step.kind === "teammate") return <TeammateTab />;
   if (step.kind === "detecting") return <Detecting step={step} />;
   if (step.kind === "found") return <Found step={step} />;
   if (step.kind === "address") return <Address step={step} />;
@@ -292,11 +304,23 @@ function StepBody({ step }: { step: OpenStep }) {
 export function ConnectWizard() {
   const step = useConnect((s) => s.step);
   const close = useConnect((s) => s.close);
+  const open = useConnect((s) => s.open);
+  const openTeammate = useConnect((s) => s.openTeammate);
+  const shareClosed = useShare((s) => s.step.kind === "closed");
+  const ready = useShare((s) => s.step.kind === "open" && s.step.phase.kind === "ready");
+  const { data } = useShareStatus(false);
+  const connected = !!data && data.joined && data.state !== "ended";
   const bodyRef = useRef<HTMLDivElement>(null);
+  const teammate = step.kind === "teammate";
+  const focusKey = `${step.kind}:${ready}:${connected}`;
   useEffect(() => {
     bodyRef.current?.querySelector<HTMLElement>("[data-autofocus]")?.focus();
-  }, [step.kind]);
-  if (step.kind === "closed") return null;
+  }, [focusKey]);
+  useEffect(() => {
+    if (teammate && shareClosed) close();
+  }, [teammate, shareClosed, close]);
+  if (step.kind === "closed" || (teammate && shareClosed)) return null;
+  const tab: Tab = teammate ? "teammate" : "mac";
   return (
     <Modal open onClose={close} ariaLabel="Connect services" className="max-w-[480px]!">
       <div ref={bodyRef} className="flex flex-col">
@@ -305,7 +329,18 @@ export function ConnectWizard() {
             <h2 className="flex-1 text-[13px] font-semibold text-txt">Connect services</h2>
             <Button size="icon" icon={X} aria-label="Close" onClick={close} />
           </div>
-          <Steps active={activeStep(step)} />
+          <SegmentedControl
+            ariaLabel="Source"
+            className="self-start"
+            value={tab}
+            options={TABS}
+            onChange={(value) => {
+              if (value === tab) return;
+              if (value === "teammate") openTeammate();
+              else open();
+            }}
+          />
+          {step.kind !== "teammate" && <Steps active={activeStep(step)} />}
         </header>
         <StepBody step={step} />
       </div>

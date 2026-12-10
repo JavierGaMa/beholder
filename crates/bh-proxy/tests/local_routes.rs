@@ -75,6 +75,7 @@ impl Harness {
         let routes: SharedRoutes = Arc::new(std::sync::RwLock::new(ActiveRoutes {
             routes: file.routes,
             enabled: Default::default(),
+            ..Default::default()
         }));
         let ca = bh_ca::generate_ca().unwrap();
         let sink = Arc::new(bh_core::RecordingSink::default());

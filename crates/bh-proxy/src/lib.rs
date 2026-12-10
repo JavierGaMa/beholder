@@ -7,6 +7,7 @@ pub mod ws;
 use authority::LeafAuthority;
 use bh_ca::Ca;
 use bh_core::Route;
+use bh_core::share::ShareRouting;
 use bh_core::TrafficSink;
 use handler::RecordingHttpHandler;
 use hudsucker::rcgen::{CertificateParams, KeyPair};
@@ -29,6 +30,7 @@ pub struct MetroBypass {
 pub struct ActiveRoutes {
     pub routes: Vec<Route>,
     pub enabled: HashSet<String>,
+    pub share: Option<ShareRouting>,
 }
 
 pub type SharedRoutes = Arc<RwLock<ActiveRoutes>>;

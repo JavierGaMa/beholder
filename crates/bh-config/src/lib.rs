@@ -7,6 +7,9 @@ use std::sync::Mutex;
 use thiserror::Error;
 use toml_edit::{DocumentMut, Item, Table, TableLike, Value};
 
+mod share;
+pub use share::{load_share, update_share, ShareConfig};
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct ColorOverrides {
     pub bg: Option<String>,

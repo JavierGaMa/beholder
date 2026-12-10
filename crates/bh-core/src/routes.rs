@@ -105,6 +105,18 @@ pub fn parse_route_file(text: &str) -> Result<RouteFile, RouteError> {
     Ok(file)
 }
 
+pub fn prefix_matches(prefix: &str, path_and_query: &str) -> bool {
+    let Some(head) = path_and_query.get(..prefix.len()) else {
+        return false;
+    };
+    let rest = &path_and_query[prefix.len()..];
+    head.eq_ignore_ascii_case(prefix)
+        && (prefix.ends_with('/')
+            || rest.is_empty()
+            || rest.starts_with('/')
+            || rest.starts_with('?'))
+}
+
 impl Route {
     fn matches(&self, host: &str, path_and_query: &str) -> bool {
         if let Some(expected) = &self.matcher.host {
@@ -112,16 +124,7 @@ impl Route {
                 return false;
             }
         }
-        let prefix = &self.matcher.path_prefix;
-        let Some(head) = path_and_query.get(..prefix.len()) else {
-            return false;
-        };
-        let rest = &path_and_query[prefix.len()..];
-        head.eq_ignore_ascii_case(prefix)
-            && (prefix.ends_with('/')
-                || rest.is_empty()
-                || rest.starts_with('/')
-                || rest.starts_with('?'))
+        prefix_matches(&self.matcher.path_prefix, path_and_query)
     }
 
     fn rewrite(&self, path_and_query: &str) -> String {

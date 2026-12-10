@@ -12,6 +12,7 @@ import type {
   RouteFilesUpdate,
 } from "../../store/types";
 import { useRoutes } from "./store";
+import { useShare } from "./shareStore";
 
 interface ConnectRequest {
   path: string;
@@ -21,6 +22,7 @@ interface ConnectRequest {
 
 export type ConnectStep =
   | { kind: "closed" }
+  | { kind: "teammate" }
   | { kind: "detecting"; address: string }
   | { kind: "found"; discovery: DiscoveryResult; selected: string | null; connecting: boolean }
   | { kind: "address"; found: boolean; address: string; invalid: boolean }
@@ -38,6 +40,7 @@ interface ConnectState {
   address: string;
   banner: string | null;
   open: () => void;
+  openTeammate: () => void;
   close: () => void;
   setAddress: (address: string) => void;
   detect: () => void;
@@ -160,10 +163,19 @@ export const useConnect = create<ConnectState>((set, get) => {
     banner: null,
     open: () => {
       const address = loadDiscoveryAddress();
+      useShare.getState().close();
       set({ address, banner: null, step: CLOSED });
       void discover(address);
     },
-    close: () => move(CLOSED),
+    openTeammate: () => {
+      useShare.getState().open();
+      run += 1;
+      set({ banner: null, step: { kind: "teammate" } });
+    },
+    close: () => {
+      move(CLOSED);
+      useShare.getState().close();
+    },
     setAddress: (address) => {
       const { step } = get();
       set({ address, step: step.kind === "address" ? { ...step, invalid: false } : step });

@@ -1,4 +1,11 @@
-import type { RouteFileStatus, RouteHealth, RoutedTo, TrafficEvent } from "../store/types";
+import type {
+  RouteFileStatus,
+  RouteHealth,
+  RoutedTo,
+  SharePreview,
+  ShareStatus,
+  TrafficEvent,
+} from "../store/types";
 import { loadEnabledRoutes } from "./prefs";
 import type { AppSummary, ScreenElement, ScreenMap, SessionRow } from "../features/screenmap/types";
 
@@ -76,6 +83,12 @@ export const ROUTE_MOCK_COMMANDS = [
   "discover_routes",
   "connect_route_file",
   "remove_route_file",
+  "preview_share",
+  "join_share",
+  "leave_share",
+  "set_share_enabled",
+  "set_share_country",
+  "share_status",
 ];
 
 type MockElement = ScreenElement;
@@ -302,8 +315,83 @@ export function createScreenMapMock(now: () => number = Date.now) {
   };
 }
 
+const MOCK_SHARE_ROUTES = [
+  { id: "carrito", pathPrefix: "/v1/micro-carrito", health: "up" as const },
+  { id: "storage", pathPrefix: "/v1/storage", health: "down" as const },
+];
+
+function mockSharePreview(): SharePreview {
+  const expiresAtMs = Date.now() + 462 * 60_000;
+  return {
+    name: "qa-bug-4412",
+    description: "Cart total wrong with stacked promotions",
+    host: "Javiers-MacBook",
+    address: "192.168.0.217:11900 \u00b7 \u2026cdef",
+    expiresAtMs,
+    remainingMs: 462 * 60_000,
+    gateways: [
+      { country: "mx", routes: MOCK_SHARE_ROUTES },
+      { country: "br", routes: MOCK_SHARE_ROUTES.slice(0, 1) },
+    ],
+  };
+}
+
+function createShareMock(search: string) {
+  const start = new URLSearchParams(search).get("share");
+  const base = (): ShareStatus => {
+    const preview = mockSharePreview();
+    return {
+      joined: true,
+      configError: null,
+      state: "joined",
+      endReason: null,
+      reason: null,
+      enabled: true,
+      country: "mx",
+      countries: ["mx", "br"],
+      name: preview.name,
+      description: preview.description,
+      host: preview.host,
+      address: preview.address,
+      expiresAtMs: preview.expiresAtMs,
+      remainingMs: preview.remainingMs,
+      routes: MOCK_SHARE_ROUTES,
+    };
+  };
+  let status: ShareStatus | null = null;
+  if (start === "joined") status = base();
+  if (start === "unreachable") {
+    status = { ...base(), state: "notReachable", reason: "timed out", routes: MOCK_SHARE_ROUTES.map((r) => ({ ...r, health: null })) };
+  }
+  if (start === "ended") {
+    status = { ...base(), state: "ended", endReason: "expired", expiresAtMs: null, remainingMs: null, routes: [] };
+  }
+  const none: ShareStatus = { ...base(), joined: false, state: null, routes: [], countries: [], country: null };
+  return async function invoke(cmd: string, args: Record<string, unknown> = {}): Promise<unknown> {
+    switch (cmd) {
+      case "preview_share":
+        return mockSharePreview();
+      case "join_share":
+        status = { ...base(), country: String(args.country ?? "mx") };
+        return status;
+      case "leave_share":
+        status = null;
+        return null;
+      case "set_share_enabled":
+        if (status) status = { ...status, enabled: Boolean(args.enabled) };
+        return null;
+      case "set_share_country":
+        if (status) status = { ...status, country: String(args.country) };
+        return null;
+      default:
+        return status ?? none;
+    }
+  };
+}
+
 export function createRoutesMock(search: string, delayMs = 700) {
   const screenMap = createScreenMapMock();
+  const share = createShareMock(search);
   const params = new URLSearchParams(search);
   let files = params.get("routes") === "empty" ? [] : MOCK_ROUTE_FILES;
   const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -349,6 +437,7 @@ export function createRoutesMock(search: string, delayMs = 700) {
     pickFile: () => (params.get("file") === "broken" ? "/mock/broken.json" : "/mock/chosen.json"),
     async invoke(cmd: string, args: Record<string, unknown> = {}): Promise<unknown> {
       if (SCREENMAP_MOCK_COMMANDS.includes(cmd)) return screenMap.invoke(cmd, args);
+      if (cmd.includes("share")) return share(cmd, args);
       switch (cmd) {
         case "discover_routes":
           return discover(String(args.address));

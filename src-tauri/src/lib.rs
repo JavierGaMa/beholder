@@ -135,6 +135,7 @@ pub fn run() {
                 token: agent_token,
             });
             commands::agent::spawn_agent_connections_task(app.handle().clone());
+            tauri::async_runtime::spawn(commands::share::run(app.handle().clone()));
 
             let handle = app.handle().clone();
             std::thread::spawn(move || {
@@ -220,6 +221,12 @@ pub fn run() {
             commands::routes::discover_routes,
             commands::routes::connect_route_file,
             commands::routes::remove_route_file,
+            commands::share::preview_share,
+            commands::share::join_share,
+            commands::share::leave_share,
+            commands::share::set_share_enabled,
+            commands::share::set_share_country,
+            commands::share::share_status,
             commands::export::format_curl,
             commands::agent::screenmap_apps,
             commands::agent::screenmap_current,
@@ -347,6 +354,10 @@ fn spawn_config_watcher(app: tauri::AppHandle, dir: std::path::PathBuf) {
                 state.apply_host_rules(&config.proxy);
             }
             let _ = app.emit("config-changed", &config);
+            tauri::async_runtime::spawn(commands::share::reload_from_config(
+                app.clone(),
+                dir.clone(),
+            ));
         }
     }
 }

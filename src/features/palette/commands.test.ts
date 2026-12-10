@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { buildPaletteCommands, searchCommands, type PaletteHandlers } from "./commands";
 import { useRoutes } from "../routes/store";
 import { useConnect } from "../routes/connectStore";
+import { useShare } from "../routes/shareStore";
 import { useTraffic, type View } from "../../store/traffic";
 import type { TrafficEvent } from "../../store/types";
 
@@ -124,6 +125,24 @@ describe("palette command registry", () => {
     expect(useTraffic.getState().settingsOpen).toBe(false);
     expect(useConnect.getState().step.kind).toBe("detecting");
     useConnect.getState().close();
+  });
+
+  it("opens Connect services on the From a teammate tab", () => {
+    const cmd = buildPaletteCommands(handlers()).find((c) => c.id === "join-shared");
+    expect(cmd?.label).toBe("Join shared environment");
+    expect(cmd?.section).toBe("Actions");
+    useTraffic.setState({ settingsOpen: true });
+    cmd?.run();
+    expect(useTraffic.getState().activeView).toBe("routes");
+    expect(useTraffic.getState().settingsOpen).toBe(false);
+    expect(useConnect.getState().step).toEqual({ kind: "teammate" });
+    expect(useShare.getState().step).toEqual({ kind: "open", text: "", phase: { kind: "idle" } });
+    useConnect.getState().close();
+  });
+
+  it("finds the join command by a fuzzy query", () => {
+    const found = searchCommands(buildPaletteCommands(handlers()), "join shared");
+    expect(found[0]?.id).toBe("join-shared");
   });
 
   it("registers an MCP config copy action", () => {

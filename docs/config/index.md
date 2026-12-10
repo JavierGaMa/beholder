@@ -43,6 +43,23 @@ files = []                  # absolute paths of route files
 
 The **Routes** view can edit this list for you with **Connect services**, **Choose file…** and **Remove**. See [Local routes](/guide/routes) for the connect flow and the route file format.
 
+## Shared environment
+
+```toml
+[share]
+link = "http://192.168.0.217:11900/<64 lowercase hex characters>"
+country = "mx"
+enabled = true
+```
+
+| Key | Meaning |
+| --- | --- |
+| `link` | Share link of the environment you joined. Empty or missing means not joined |
+| `country` | Country of the environment to use, `mx` or `br`. Missing means the first one the environment lists |
+| `enabled` | `true` (default) sends requests to the services of the environment; `false` keeps the environment joined but sends nothing to it |
+
+Only one environment can be joined. **From a teammate** in **Connect services**, the switch and **Leave** in the **Routes** view write this section, and edits made by hand apply live. The link is the credential of the environment: Beholder never logs it or shows more than a masked form, so keep `config.toml` private while you are joined. An invalid link is reported in the Routes view and ignored. See [Join a shared environment](/guide/routes#join-a-shared-environment).
+
 ## Ignoring and blocking hosts
 
 Some traffic cannot or should not be intercepted: sign-in pages opened in a browser tab, SDKs that pin their certificate, or services you do not want to depend on Beholder during a test run. Two settings under `[proxy]` control this, and both apply live to new connections while a capture is running, so you do not need to stop the capture or the emulator.

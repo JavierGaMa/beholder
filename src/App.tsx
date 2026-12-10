@@ -33,6 +33,7 @@ import { HostsView } from "./features/hostRules/HostsView";
 import { VIEW_SHORTCUTS } from "./features/shortcuts/shortcuts";
 import { useRoutes } from "./features/routes/store";
 import { ConnectWizard } from "./features/routes/ConnectWizard";
+import { refreshShare } from "./features/routes/shareStore";
 import { useRefreshRoutesOnCapture } from "./queries/routes";
 import { EmulatorsView } from "./features/emulators/EmulatorsView";
 import { ApksView } from "./features/apks/ApksView";
@@ -176,6 +177,7 @@ export default function App() {
     let disposeConsole: (() => void) | undefined;
     let disposeMetro: (() => void) | undefined;
     let disposeAgent: (() => void) | undefined;
+    let disposeShare: (() => void) | undefined;
     let stopMockFn: (() => void) | undefined;
     listenTraffic((events) => ingest(events as never)).then((un) => {
       dispose = un;
@@ -205,6 +207,9 @@ export default function App() {
         }).then((un) => {
           disposeMetro = un;
         });
+        listen("share-changed", () => refreshShare()).then((un) => {
+          disposeShare = un;
+        });
         listen<AgentConnections>("agent-connections", (e) => {
           setAgentConnections(e.payload);
         }).then((un) => {
@@ -219,6 +224,7 @@ export default function App() {
       disposeConsole?.();
       disposeMetro?.();
       disposeAgent?.();
+      disposeShare?.();
       stopMockFn?.();
     };
   }, [ingest]);
@@ -397,6 +403,7 @@ export default function App() {
       </div>
 
       <ConnectWizard />
+
 
       <Palette commands={paletteCommands} />
 
