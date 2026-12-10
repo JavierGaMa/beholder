@@ -50,11 +50,13 @@ The **Routes** view can edit this list for you with **Connect services**, **Choo
 link = "http://192.168.0.217:11900/<64 lowercase hex characters>"
 country = "mx"
 enabled = true
+device_key = "<64 lowercase hex characters>"
 ```
 
 | Key | Meaning |
 | --- | --- |
-| `link` | Share link of the environment you joined. Empty or missing means not joined |
+| `link` | Share link of the environment you joined, on the local network or `https://<name>.trycloudflare.com/<token>`. Empty or missing means not joined |
+| `device_key` | Random key that identifies this device to a share. Created on first use. Never shown, never logged; keep it private and do not copy it between machines |
 | `country` | Country of the environment to use, `mx` or `br`. Missing means the first one the environment lists |
 | `enabled` | `true` (default) sends requests to the services of the environment; `false` keeps the environment joined but sends nothing to it |
 

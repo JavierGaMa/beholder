@@ -52,18 +52,23 @@ A route file is a JSON document:
 
 A target in a route file must be `http://` with host `127.0.0.1` or `localhost` and an explicit port, without a path or query. Any other target rejects the file.
 
-The only exception is a connection made from a validated share link, described in [Join a shared environment](#join-a-shared-environment). It is not a route file, it cannot be written into one, and it accepts only a literal private IPv4 address on your local network. Nothing else ever forwards traffic to a remote host.
+The only exception is a connection made from a validated share link, described in [Join a shared environment](#join-a-shared-environment). It is not a route file, it cannot be written into one, and it accepts only a literal private IPv4 address on your local network or a Cockpit internet link. Nothing else ever forwards traffic to a remote host.
 
 Requests reach your service with every header and the body unchanged, including `Authorization`. Only enable routes that point at services you trust.
 
 ## Join a shared environment
 
-A teammate can share a slot of their local stack on the local network from Cockpit and send you one link, `http://<private-ipv4>:<port>/<token>`. While you are joined, your app's requests to the services of that environment go to your teammate's machine instead of their real destination.
+A teammate can share a slot of their local stack from Cockpit and send you one link: `http://<private-ipv4>:<port>/<token>` on the local network, or `https://<name>.trycloudflare.com/<token>` over the internet. While you are joined, your app's requests to the services of that environment go to your teammate's machine instead of their real destination.
 
 1. Press **Connect services** in the **Routes** view and choose **From a teammate**, or run **Join shared environment** from the command palette
 2. Paste the link. As soon as it is valid Beholder asks the sharing machine for its description and replaces the field with a card: the environment name, who shares it, when it ends, and its services (green when running, grey when not). **Change** goes back to the field. Choose a country when the environment offers more than one
 3. Press **Join**. **Join** is enabled only with a valid preview
-4. Start a capture and use your app
+4. The host approves you in Cockpit. Until then the dialog shows `Waiting for` followed by the host name and `to approve` and a 6 digit code in three pairs: tell your teammate the code so they know the request is yours. **Cancel** withdraws it. The request expires after 10 minutes
+5. Start a capture and use your app
+
+If the host does not approve you, the dialog says so with **Try again**, or **Ask for a new link** when the host refused. Closing the dialog withdraws a pending request.
+
+Every request to the share carries a key that identifies this device. Beholder creates it once and keeps it in `config.toml`; it is never shown and never leaves your machine except to the share you join. The code is derived from that key and the share, so the host can compare it with what you read out.
 
 Only one environment can be joined at a time. While you are joined, **From a teammate** offers **Leave** instead of the field.
 
@@ -92,17 +97,18 @@ Beholder asks the sharing machine for its description every 15 seconds while joi
 | --- | --- | --- |
 | **Joined** | The environment answers | They go to the environment |
 | **Not reachable** | No connection, a timeout, an unexpected answer or an invalid description | They fail with `502 Bad Gateway`, like a local target that is down, and are never sent to their real destination. Beholder keeps retrying. When the last known end time passes, the share ends |
+| **Denied** | The host did not approve you, removed you, or the request expired | They fail with `502 Bad Gateway` and are never sent to their real destination, also after a restart. Use **Paste a new link** or **Remove** |
 | **Ended** | The environment expired, was stopped, or the link was replaced | They behave as if the environment did not exist: they go to a matching local route or to their real destination |
 
 If Beholder starts with a saved link and the sharing machine does not answer, it keeps the last description it received on this machine, without the link, and holds those services as **Not reachable** until the first contact, so their requests fail instead of going to their real destination. When there is no saved description, for example a link pasted into `config.toml` by hand, the routes are unknown until the first contact: the share shows **Routes unknown until the first contact** and nothing can be held back yet.
 
-An ended share stays in the Routes view with **Remove** and **Paste a new link**. The countdown uses the clock of the sharing machine, taken from the answer, not the clock of this machine.
+An ended or denied share stays in the Routes view with **Remove** and **Paste a new link**. The countdown uses the clock of the sharing machine, taken from the answer, not the clock of this machine.
 
-While an environment is switched on, the command bar shows a `Shared · <name>` chip, in a warning tone while it cannot be reached, so it is clear during a capture that traffic goes to a teammate's machine.
+While an environment is switched on, the command bar shows a `Shared · <name>` chip, in a warning tone while it cannot be reached, so it is clear during a capture that traffic goes to a teammate's machine. It turns grey and reads `Shared · not connected` once you were removed.
 
 ### The shared group
 
-One compact row sits at the top of the Routes view with the name, who shares it, the time left, a chip with the number of services running (hover for the list), a single switch for the whole environment, and **Leave**. Health comes from `GET <link><basePath><pathPrefix><health>`, or the prefix itself when the service has no `health` path. A service is running when the gateway answers and does not report that the service is down.
+One compact row sits at the top of the Routes view with the name, who shares it, the time left (and a muted `over the internet` when the link is a tunnel), a chip with the number of services running (hover for the list), a single switch for the whole environment, and **Leave**. Health comes from `GET <link><basePath><pathPrefix><health>`, or the prefix itself when the service has no `health` path. A service is running when the gateway answers and does not report that the service is down.
 
 ## Manual configuration
 
