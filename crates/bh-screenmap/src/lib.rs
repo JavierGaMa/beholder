@@ -2,6 +2,7 @@ pub mod persist;
 pub mod screens;
 pub mod source;
 pub mod touch;
+pub mod tree;
 pub mod ui;
 
 use bh_core::types::HttpRequest;

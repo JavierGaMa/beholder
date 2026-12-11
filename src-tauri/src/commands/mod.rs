@@ -11,6 +11,7 @@ pub mod host_rules;
 pub mod lab;
 pub mod routes;
 pub mod share;
+pub mod uitree;
 
 use bh_device::CommandRunner;
 

@@ -104,7 +104,7 @@ fn entity(name: &str) -> Option<char> {
     }
 }
 
-fn attributes(tag: &str) -> Vec<(String, String)> {
+pub(crate) fn attributes(tag: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let mut rest = tag;
     loop {
@@ -123,7 +123,7 @@ fn attributes(tag: &str) -> Vec<(String, String)> {
     out
 }
 
-fn parse_rect(value: &str) -> Option<[i32; 4]> {
+pub(crate) fn parse_rect(value: &str) -> Option<[i32; 4]> {
     let numbers: Vec<i32> = value
         .split(|c: char| !(c.is_ascii_digit() || c == '-'))
         .filter(|part| !part.is_empty())
@@ -135,7 +135,7 @@ fn parse_rect(value: &str) -> Option<[i32; 4]> {
     }
 }
 
-fn tag_end(source: &str) -> usize {
+pub(crate) fn tag_end(source: &str) -> usize {
     let mut quote: Option<char> = None;
     for (at, c) in source.char_indices() {
         match quote {

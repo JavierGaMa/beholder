@@ -255,6 +255,7 @@ pub fn run() {
             commands::agent::screenmap_apps,
             commands::lab::lab_read,
             commands::lab::lab_run,
+            commands::uitree::ui_tree,
             commands::agent::screenmap_current,
             commands::agent::screenmap_save,
             commands::agent::screenmap_reset,

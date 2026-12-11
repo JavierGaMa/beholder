@@ -86,6 +86,28 @@ impl ArgentHelper {
     }
 }
 
+pub fn hierarchy_xml(runner: &Arc<RealRunner>, serial: &str) -> Result<String, String> {
+    let mut helper = ArgentHelper {
+        runner: runner.clone(),
+        serial: serial.to_string(),
+        port: None,
+        rejected: Vec::new(),
+    };
+    if let Some(xml) = helper.hierarchy() {
+        return Ok(xml);
+    }
+    let out = runner
+        .run(&["-s", serial, "exec-out", "uiautomator", "dump", "/dev/tty"])
+        .map_err(|e| e.to_string())?;
+    if !out.success {
+        return Err(raw_text(&out.stdout, &out.stderr));
+    }
+    if out.stdout.trim() == "Killed" {
+        return Err("uiautomator dump was killed, another UI automation tool on the device (for example Argent) is holding the UI automation service: Killed".to_string());
+    }
+    Ok(out.stdout)
+}
+
 fn raw_text(stdout: &str, stderr: &str) -> String {
     let text = if stderr.trim().is_empty() {
         stdout
