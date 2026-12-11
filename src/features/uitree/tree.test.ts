@@ -1,0 +1,109 @@
+import { describe, expect, it } from "vitest";
+import { countNodes, defaultExpanded, filterTree, findNode, shortClass, shortId, visibleRows, withIds } from "./tree";
+import type { UiNode } from "./types";
+
+function node(partial: Partial<UiNode>, children: UiNode[] = []): UiNode {
+  return {
+    class: "android.view.View",
+    resourceId: "",
+    text: "",
+    contentDesc: "",
+    package: "com.app",
+    bounds: [0, 0, 10, 10],
+    clickable: false,
+    enabled: true,
+    focused: false,
+    checked: false,
+    scrollable: false,
+    ...partial,
+    children,
+  };
+}
+
+const roots = withIds([
+  node({ class: "android.widget.FrameLayout" }, [
+    node({ class: "android.widget.Button", resourceId: "com.app:id/login", text: "Sign in" }),
+    node({ class: "android.widget.LinearLayout" }, [
+      node({ class: "android.widget.TextView", text: "Welcome back" }),
+      node({ class: "android.widget.ImageView", contentDesc: "Logo" }),
+    ]),
+  ]),
+  node({ class: "android.widget.FrameLayout", package: "com.android.systemui" }),
+]);
+
+describe("withIds", () => {
+  it("assigns path ids", () => {
+    expect(roots[0].id).toBe("0");
+    expect(roots[0].children[1].children[1].id).toBe("0.1.1");
+    expect(roots[1].id).toBe("1");
+  });
+});
+
+describe("filterTree", () => {
+  it("returns everything for a blank query", () => {
+    expect(filterTree(roots, "  ")).toBe(roots);
+  });
+
+  it("keeps matching nodes and their ancestors only", () => {
+    const result = filterTree(roots, "welcome");
+    expect(result).toHaveLength(1);
+    expect(result[0].children).toHaveLength(1);
+    expect(result[0].children[0].children.map((n) => n.id)).toEqual(["0.1.0"]);
+  });
+
+  it("matches resource id, content description and package case-insensitively", () => {
+    expect(countNodes(filterTree(roots, "ID/LOGIN"))).toBe(2);
+    expect(countNodes(filterTree(roots, "logo"))).toBe(3);
+    expect(filterTree(roots, "systemui").map((n) => n.id)).toEqual(["1"]);
+  });
+
+  it("returns nothing when no node matches", () => {
+    expect(filterTree(roots, "zzz")).toEqual([]);
+  });
+
+  it("drops non-matching descendants of a matching node", () => {
+    const result = filterTree(roots, "linearlayout");
+    expect(result[0].children[0].children).toEqual([]);
+  });
+});
+
+describe("visibleRows", () => {
+  it("hides the children of collapsed nodes", () => {
+    const rows = visibleRows(roots, new Set(), false);
+    expect(rows.map((r) => r.node.id)).toEqual(["0", "1"]);
+  });
+
+  it("shows children of expanded nodes with depth", () => {
+    const rows = visibleRows(roots, new Set(["0"]), false);
+    expect(rows.map((r) => [r.node.id, r.depth])).toEqual([
+      ["0", 0],
+      ["0.0", 1],
+      ["0.1", 1],
+      ["1", 0],
+    ]);
+  });
+
+  it("opens everything when forced", () => {
+    expect(visibleRows(roots, new Set(), true)).toHaveLength(6);
+  });
+});
+
+describe("helpers", () => {
+  it("expands the first levels by default", () => {
+    expect([...defaultExpanded(roots)].sort()).toEqual(["0", "0.1"]);
+    expect([...defaultExpanded(roots, 1)]).toEqual(["0"]);
+  });
+
+  it("finds nodes by id", () => {
+    expect(findNode(roots, "0.1.0")?.text).toBe("Welcome back");
+    expect(findNode(roots, "9")).toBeNull();
+    expect(findNode(roots, null)).toBeNull();
+  });
+
+  it("shortens class names and resource ids", () => {
+    expect(shortClass("android.widget.Button")).toBe("Button");
+    expect(shortClass("Plain")).toBe("Plain");
+    expect(shortId("com.app:id/login")).toBe("login");
+    expect(shortId("login")).toBe("login");
+  });
+});
