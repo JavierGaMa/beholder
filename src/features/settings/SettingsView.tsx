@@ -3,11 +3,13 @@ import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import clsx from "clsx";
 import {
   Bot,
+  Check,
   Copy,
   FileCode2,
   Info,
   MonitorSmartphone,
   Palette,
+  Pipette,
   RefreshCw,
   SquareTerminal,
 } from "lucide-react";
@@ -15,10 +17,17 @@ import {
   ACCENTS,
   ACCENT_SWATCHES,
   customAccentSeed,
+  normalizeAccent,
+  normalizeThemeMode,
+  normalizeTint,
   persistThemeChoice,
+  readableOn,
   THEME_MODES,
   THEME_MODE_LABELS,
+  TINTS,
+  TINT_SWATCHES,
   type AccentName,
+  type ThemeMode,
 } from "../../lib/theme/themes";
 import { loadBodyCapMb, loadSlowMs, saveBodyCapMb, saveSlowMs } from "../../lib/prefs";
 import { DEFAULT_CONFIG, type UiConfig } from "../../lib/theme/config-types";
@@ -38,6 +47,10 @@ import {
   withCustomAccent,
   withNamedAccent,
   withTheme,
+  withTint,
+  withWindowLook,
+  windowLookOf,
+  type WindowLook,
 } from "./configControls";
 import { AgentBridgePanel } from "./AgentBridgePanel";
 import {
@@ -155,6 +168,15 @@ export function SettingsView() {
   );
 }
 
+function AppearanceRow({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="flex min-h-14 items-center justify-between gap-4 py-3">
+      <span className="text-[12px] font-medium text-txt">{label}</span>
+      {children}
+    </div>
+  );
+}
+
 function useSaveConfig() {
   const uiConfig = useTraffic((s) => s.uiConfig);
   const config: UiConfig = uiConfig ?? DEFAULT_CONFIG;
@@ -165,7 +187,7 @@ function useSaveConfig() {
     if (isTauri) {
       await invoke("set_config", { config: next }).catch(() => {});
     } else {
-      persistThemeChoice(next.theme, next.accent);
+      persistThemeChoice(next.theme, next.accent, next.tint ?? "none");
     }
   }
 
@@ -235,77 +257,95 @@ function AppearanceSection() {
 
   return (
     <>
-      <Panel className="p-4">
-        <p className="text-[12px] font-medium text-txt">Theme</p>
-        <div className="mt-3 grid grid-cols-2 gap-2">
-          {THEME_MODES.map((t) => (
-            <button
-              key={t}
-              type="button"
-              onClick={() => void save(withTheme(config, t))}
-              aria-pressed={config.theme === t}
-              className={clsx(
-                "press focus-ring rounded-md border p-2.5 text-left transition-colors",
-                config.theme === t ? "border-accent" : "border-line hover:border-muted/40",
-              )}
-              data-theme={t === "system" ? undefined : t}
-            >
-              {t === "system" ? (
-                <div
-                  className="mb-1.5 flex gap-1 rounded border border-line"
-                  style={{ background: "var(--bg)" }}
+      <Panel className="divide-y divide-line px-4">
+        <AppearanceRow label="Mode">
+          <SegmentedControl<ThemeMode>
+            ariaLabel="Mode"
+            options={THEME_MODES.map((m) => ({ value: m, label: THEME_MODE_LABELS[m] }))}
+            value={normalizeThemeMode(config.theme)}
+            onChange={(m) => void save(withTheme(config, m))}
+          />
+        </AppearanceRow>
+        <AppearanceRow label="Accent">
+          <div role="radiogroup" aria-label="Accent" className="flex items-center gap-2.5">
+            {ACCENTS.map((a) => {
+              const selected = !customAccentActive && normalizeAccent(config.accent) === a;
+              return (
+                <button
+                  key={a}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  aria-label={`${a} accent`}
+                  title={a}
+                  onClick={() => chooseNamedAccent(a)}
+                  className={clsx(
+                    "press focus-ring flex h-7 w-7 items-center justify-center rounded-full",
+                    selected ? "ring-2 ring-txt ring-offset-2 ring-offset-surface" : "hover:scale-105",
+                  )}
+                  style={{ background: ACCENT_SWATCHES[a] }}
                 >
-                  <div data-theme="paper" className="h-6 flex-1" style={{ background: "var(--surface)" }} />
-                  <div data-theme="obsidian" className="h-6 flex-1" style={{ background: "var(--surface)" }} />
-                  <div className="h-6 w-3" style={{ background: "var(--accent)" }} />
-                </div>
-              ) : (
-                <div className="mb-1.5 flex gap-1 rounded border border-line" style={{ background: "var(--bg)" }}>
-                  <div className="h-6 flex-1" style={{ background: "var(--surface)" }} />
-                  <div className="h-6 w-3" style={{ background: "var(--accent)" }} />
-                </div>
-              )}
-              <span className="text-[11px] text-txt">{THEME_MODE_LABELS[t]}</span>
-            </button>
-          ))}
-        </div>
-        <div className="mt-3 flex flex-wrap items-center gap-3">
-          <span className="text-[11px] text-muted">Accent</span>
-          {ACCENTS.map((a) => (
-            <button
-              key={a}
-              type="button"
-              onClick={() => chooseNamedAccent(a)}
-              aria-label={`${a} accent`}
-              aria-pressed={!customAccentActive && config.accent === a}
-              className={clsx(
-                "press focus-ring flex h-6 w-6 items-center justify-center rounded-full border-2 transition-colors",
-                !customAccentActive && config.accent === a
-                  ? "border-txt"
-                  : "border-transparent hover:border-line",
-              )}
-              title={a}
-            >
-              <span className="block h-3.5 w-3.5 rounded-full" style={{ background: ACCENT_SWATCHES[a] }} />
-            </button>
-          ))}
-          <span className="h-5 w-px bg-line" aria-hidden="true" />
-          <div className="flex items-center gap-1.5">
-            <input
-              type="color"
-              aria-label="Custom accent color"
+                  {selected && <Check size={14} strokeWidth={3} color={readableOn(ACCENT_SWATCHES[a])} />}
+                </button>
+              );
+            })}
+            <label
               title="Custom accent color"
-              value={customAccent}
-              onChange={(e) => changeCustomAccent(e.target.value)}
               className={clsx(
-                "focus-ring h-6 w-6 shrink-0 cursor-pointer rounded-full border-2 bg-transparent p-0 transition-colors",
-                "[&::-webkit-color-swatch-wrapper]:p-0 [&::-webkit-color-swatch]:rounded-full [&::-webkit-color-swatch]:border-none",
-                customAccentActive ? "border-txt" : "border-transparent hover:border-line",
+                "press relative flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-line text-muted hover:text-txt",
+                "focus-within:shadow-[var(--focus-ring)]",
+                customAccentActive && "ring-2 ring-txt ring-offset-2 ring-offset-surface",
               )}
-            />
-            {customAccentActive && <span className="text-[11px] text-muted">Custom</span>}
+              style={customAccentActive ? { background: customAccent, color: readableOn(customAccent) } : undefined}
+            >
+              <Pipette size={13} />
+              <input
+                type="color"
+                aria-label="Custom accent color"
+                value={customAccent}
+                onChange={(e) => changeCustomAccent(e.target.value)}
+                className="absolute inset-0 cursor-pointer opacity-0"
+              />
+            </label>
           </div>
-        </div>
+        </AppearanceRow>
+        <AppearanceRow label="Tint">
+          <div role="radiogroup" aria-label="Tint" className="flex items-center gap-2.5">
+            {TINTS.map((t) => {
+              const selected = normalizeTint(config.tint) === t;
+              const left = t === "none" ? "#f4f4f5" : "#18181b";
+              const right = t === "none" ? "#18181b" : TINT_SWATCHES[t];
+              return (
+                <button
+                  key={t}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  aria-label={t === "none" ? "No tint" : `${t} tint`}
+                  title={t === "none" ? "No tint" : t}
+                  onClick={() => void save(withTint(config, t))}
+                  className={clsx(
+                    "press focus-ring h-7 w-7 rounded-full border border-line",
+                    selected ? "ring-2 ring-txt ring-offset-2 ring-offset-surface" : "hover:scale-105",
+                  )}
+                  style={{ background: `linear-gradient(90deg, ${left} 50%, ${right} 50%)` }}
+                />
+              );
+            })}
+          </div>
+        </AppearanceRow>
+        <AppearanceRow label="Window">
+          <SegmentedControl<WindowLook>
+            ariaLabel="Window material"
+            options={[
+              { value: "solid", label: "Solid" },
+              { value: "frosted", label: "Frosted" },
+              { value: "glass", label: "Glass" },
+            ]}
+            value={windowLookOf(config) ?? ("custom" as WindowLook)}
+            onChange={(look) => void save(withWindowLook(config, look))}
+          />
+        </AppearanceRow>
       </Panel>
 
       <Panel className="p-4">
@@ -344,14 +384,15 @@ function AppearanceSection() {
             </Button>
           </div>
         )}
-        <pre className="mt-3 overflow-x-auto rounded-md border border-line bg-bg p-3 font-mono text-[11px] leading-relaxed text-muted">{`theme = "paper"            # paper | contrast | obsidian | carbon | eclipse | system
-accent = "lime"             # lime | cyan | amber | violet
+        <pre className="mt-3 overflow-x-auto rounded-md border border-line bg-bg p-3 font-mono text-[11px] leading-relaxed text-muted">{`theme = "system"           # system | dark | light
+accent = "blue"             # neutral | blue | purple | pink | orange | green
+tint = "none"               # none | blue | purple | pink | green | orange
 ui_font_size = 13           # px, general UI text
 mono_font_size = 12         # px, requests and payloads
 row_height = 34             # px, request list rows
 mono_font_family = ""       # e.g. "JetBrains Mono"
 
-[colors]                    # optional overrides, empty = theme value
+[colors]                    # optional overrides, empty = mode value
 # bg = "#000000"
 # surface = "#101010"
 # surface-2 = "#171715"
@@ -363,8 +404,8 @@ mono_font_family = ""       # e.g. "JetBrains Mono"
 # warn = "#ffcc00"
 # danger = "#f44747"
 
-[window]                    # optional overrides; unset fields follow the theme
-# sidebar_opacity = 86      # 0-100, 100 = solid; delete section for theme look
+[window]                    # optional overrides; unset fields follow the mode
+# sidebar_opacity = 78      # 0-100, 100 = solid; delete section for mode look
 # main_pane_glass = false   # also glaze the request panes
 # blur_radius = 30          # 0-64, desktop blur behind the glaze`}</pre>
       </Panel>

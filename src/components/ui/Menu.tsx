@@ -174,7 +174,7 @@ function MenuList({
       onKeyDown={onKeyDown}
       style={style}
       className={clsx(
-        "anim-pop-in fixed z-50 overflow-y-auto rounded-[var(--radius-md)] border border-line bg-surface-2 p-1 shadow-[var(--shadow-3)] outline-none",
+        "anim-pop-in fixed z-50 overflow-y-auto rounded-[var(--radius-md)] popover p-1 outline-none",
         className,
       )}
     >
@@ -195,7 +195,7 @@ function MenuList({
               "transition-colors [transition-duration:var(--dur-fast)] focus:outline-none",
               item.danger
                 ? "text-danger hover:bg-danger/10 focus:bg-danger/10"
-                : "text-txt/90 hover:bg-surface focus:bg-surface",
+                : "text-txt/90 hover:bg-txt/[0.07] focus:bg-txt/[0.07]",
               item.disabled && "pointer-events-none opacity-40",
             )}
           >

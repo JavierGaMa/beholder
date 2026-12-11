@@ -39,6 +39,7 @@ export interface WindowConfig {
 export interface UiConfig {
   theme: string;
   accent: string;
+  tint?: string;
   ui_font_size: number;
   mono_font_size: number;
   row_height: number;
@@ -52,8 +53,9 @@ export interface UiConfig {
 }
 
 export const DEFAULT_CONFIG: UiConfig = {
-  theme: "paper",
-  accent: "lime",
+  theme: "system",
+  accent: "blue",
+  tint: "none",
   ui_font_size: 13,
   mono_font_size: 12,
   row_height: 34,

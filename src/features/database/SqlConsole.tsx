@@ -159,7 +159,7 @@ export function SqlConsole({
               <div
                 ref={menuRef}
                 style={style}
-                className="anim-pop-in z-20 flex flex-col overflow-y-auto overscroll-contain rounded-[var(--radius-md)] border border-line bg-surface-2 p-1.5 shadow-[var(--shadow-3)]"
+                className="anim-pop-in z-20 flex flex-col overflow-y-auto overscroll-contain rounded-[var(--radius-md)] popover p-1.5"
               >
                 {history.map((q) => (
                   <button

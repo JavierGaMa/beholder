@@ -5,6 +5,8 @@ import {
   withCustomAccent,
   withNamedAccent,
   withTheme,
+  withWindowLook,
+  windowLookOf,
 } from "./configControls";
 
 const base: UiConfig = {
@@ -24,7 +26,7 @@ describe("withTheme", () => {
   it("does not mutate the input config", () => {
     const next = withTheme(base, "carbon");
     expect(next).not.toBe(base);
-    expect(base.theme).toBe("paper");
+    expect(base.theme).toBe("system");
   });
 });
 
@@ -84,5 +86,19 @@ describe("withConsolePatch", () => {
     expect(next.theme).toBe(base.theme);
     expect(next.accent).toBe(base.accent);
     expect(next.colors).toEqual(base.colors);
+  });
+});
+
+describe("window looks", () => {
+  it("round-trips every preset and reads unset fields as frosted", () => {
+    for (const look of ["solid", "frosted", "glass"] as const) {
+      expect(windowLookOf(withWindowLook(base, look))).toBe(look);
+    }
+    expect(windowLookOf({ ...base, window: undefined })).toBe("frosted");
+  });
+
+  it("reports hand-edited values as no preset", () => {
+    const edited = { ...base, window: { sidebar_opacity: 50, main_pane_glass: false, blur_radius: 10 } };
+    expect(windowLookOf(edited)).toBeNull();
   });
 });

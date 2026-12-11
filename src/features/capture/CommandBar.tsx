@@ -243,7 +243,7 @@ export function CommandBar() {
 
 export function FloatingError({ message }: { message: string }) {
   return (
-    <div className="anim-pop-in absolute right-2 top-full z-40 w-80 max-w-[calc(100vw-1rem)] rounded-md bg-[var(--surface-2-solid)] shadow-[var(--shadow-3)]">
+    <div className="anim-pop-in absolute right-2 top-full z-40 w-80 max-w-[calc(100vw-1rem)] rounded-[10px] bg-[var(--surface-2-solid)] shadow-[var(--shadow-3),inset_0_0_0_1px_var(--line)]">
       <ErrorBox message={message} />
     </div>
   );
@@ -391,7 +391,7 @@ function CaptureDoctor({
         {summary}
       </button>
       {open && (
-        <div className="anim-pop-in fixed top-[42px] z-40 w-80 rounded-[10px] bg-surface-2 p-1.5 shadow-[var(--shadow-3),inset_0_0_0_1px_var(--line)]">
+        <div className="anim-pop-in fixed top-[42px] z-40 w-80 rounded-[10px] popover p-1.5">
           <p className="px-2 pb-1 pt-1.5 text-[12px] font-semibold text-txt">Capture doctor</p>
           {checks.length === 0 && (
             <p className="px-2 py-1.5 text-[11px] text-muted">checking capture health...</p>

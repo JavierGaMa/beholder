@@ -404,7 +404,7 @@ export function ConsoleView() {
                       <div
                         ref={appMenuPos.menuRef}
                         style={appMenuPos.style}
-                        className="anim-pop-in z-30 overflow-auto overscroll-contain rounded-[var(--radius-md)] border border-line bg-surface-2 p-1 text-left shadow-[var(--shadow-3)]"
+                        className="anim-pop-in z-30 overflow-auto overscroll-contain rounded-[var(--radius-md)] popover p-1 text-left"
                       >
                         {appsLoading ? (
                           <div className="px-2 py-1 font-mono text-[11px] text-muted">loading...</div>

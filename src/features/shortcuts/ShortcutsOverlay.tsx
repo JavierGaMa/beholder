@@ -14,13 +14,13 @@ export function ShortcutsOverlay() {
 
   return (
     <div className="fixed inset-0 z-50 flex justify-center px-4 pt-[10vh]">
-      <div className="anim-overlay-fade absolute inset-0 bg-black/40" onClick={close} />
+      <div className="anim-overlay-fade absolute inset-0 scrim" onClick={close} />
       <div
         ref={panelRef}
         role="dialog"
         aria-modal="true"
         aria-label="Keyboard shortcuts"
-        className="anim-pop-in relative flex max-h-[70vh] w-full max-w-md flex-col overflow-hidden rounded-[var(--radius-lg)] border border-line bg-bg shadow-[var(--shadow-3)] outline-none"
+        className="anim-pop-in relative flex max-h-[70vh] w-full max-w-md flex-col overflow-hidden rounded-[var(--radius-lg)] sheet outline-none"
       >
         <div className="flex shrink-0 items-center gap-2 border-b border-line px-3 py-2">
           <Keyboard size={14} className="shrink-0 text-muted" />

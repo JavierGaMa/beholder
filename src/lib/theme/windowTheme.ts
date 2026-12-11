@@ -1,13 +1,13 @@
 import { invoke, isTauri } from "../tauri";
 import type { UiConfig } from "./config-types";
 import { blurRadius, isWindowTranslucent } from "./surfaces";
-import { resolveThemeName, THEME_SCHEMES } from "./themes";
+import { normalizeThemeMode, THEME_SCHEMES } from "./themes";
 
 export type NativeTheme = "dark" | "light" | null;
 
 export function nativeThemeFor(mode: string): NativeTheme {
-  if (mode === "system") return null;
-  return THEME_SCHEMES[resolveThemeName(mode, null)];
+  const normalized = normalizeThemeMode(mode);
+  return normalized === "system" ? null : THEME_SCHEMES[normalized];
 }
 
 export function nativeBlurFor(config: UiConfig): number {

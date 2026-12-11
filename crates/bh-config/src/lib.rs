@@ -247,6 +247,8 @@ pub struct UiConfig {
     pub theme: String,
     #[serde(default = "default_accent")]
     pub accent: String,
+    #[serde(default = "default_tint")]
+    pub tint: String,
     #[serde(default = "default_ui_size")]
     pub ui_font_size: u32,
     #[serde(default = "default_mono_size")]
@@ -278,10 +280,13 @@ pub struct UiConfig {
 }
 
 fn default_theme() -> String {
-    "paper".into()
+    "system".into()
 }
 fn default_accent() -> String {
-    "lime".into()
+    "blue".into()
+}
+fn default_tint() -> String {
+    "none".into()
 }
 fn default_ui_size() -> u32 {
     13
@@ -298,6 +303,7 @@ impl Default for UiConfig {
         UiConfig {
             theme: default_theme(),
             accent: default_accent(),
+            tint: default_tint(),
             ui_font_size: default_ui_size(),
             mono_font_size: default_mono_size(),
             row_height: default_row_height(),
@@ -358,7 +364,7 @@ const ROUTES_DOC: &str = "# files = absolute paths of route files that redirect 
 
 const SCREENMAP_DOC: &str = "# screen map built from screen views and taps; app names the saved map (empty =\n# the captured package or the focused app), project is an optional absolute\n# React Native project folder read for declared screens;\n# taps = false stops the tap recorder that reads touches and UI snapshots over adb;\n# ignore lists screen view names that are states, not screens, and are skipped;\n# the remaining keys say which request reports screen views and how to read it\n";
 
-const WINDOW_OVERRIDE_DOC: &str = "# keys are optional per-field overrides; unset fields follow the theme's\n# curated look, so delete the section to return to it\n# sidebar_opacity = 86      # 0-100, 100 = solid\n# main_pane_glass = false   # also glaze the request panes\n# blur_radius = 30          # 0-64, desktop blur behind the glaze\n";
+const WINDOW_OVERRIDE_DOC: &str = "# keys are optional per-field overrides; unset fields follow the mode's\n# curated look, so delete the section to return to it\n# sidebar_opacity = 86      # 0-100, 100 = solid\n# main_pane_glass = false   # also glaze the request panes\n# blur_radius = 30          # 0-64, desktop blur behind the glaze\n";
 
 pub fn config_path(app_data: &std::path::Path) -> PathBuf {
     app_data.join("config.toml")
@@ -556,6 +562,15 @@ fn replace_file(path: &Path, body: &str) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tint_defaults_to_none_and_roundtrips() {
+        assert_eq!(parse("").unwrap().tint, "none");
+        let config = parse("tint = \"blue\"\n").unwrap();
+        assert_eq!(config.tint, "blue");
+        let raw = edit("theme = \"dark\"\n", &config).unwrap();
+        assert!(raw.contains("tint = \"blue\""), "{raw}");
+    }
 
     #[test]
     fn normalize_accent_color_accepts_none_and_blank() {
