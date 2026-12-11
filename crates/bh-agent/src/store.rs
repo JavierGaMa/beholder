@@ -242,6 +242,14 @@ struct ScreenSession {
     fixed_app: Option<String>,
     unmapped_taps: u64,
     app_session: Option<i64>,
+    version: u64,
+    live: Option<LiveCache>,
+}
+
+struct LiveCache {
+    version: u64,
+    app: String,
+    map: bh_screenmap::ScreenMap,
 }
 
 #[derive(Default)]
@@ -331,10 +339,33 @@ fn load_base(session: &mut ScreenSession, dir: Option<&std::path::Path>, app: &s
         return;
     }
     session.base_loaded = true;
+    session.version += 1;
     session.base = dir.and_then(|dir| bh_screenmap::persist::load(dir, app).ok().flatten());
 }
 
-fn live_map(session: &ScreenSession, app: &str) -> bh_screenmap::ScreenMap {
+#[cfg(test)]
+thread_local! {
+    static LIVE_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn live_map(session: &mut ScreenSession, app: &str) -> bh_screenmap::ScreenMap {
+    if let Some(cached) = session.live.as_ref().filter(|c| c.version == session.version && c.app == app) {
+        let now = now_ms();
+        let mut map = cached.map.clone();
+        map.generated_at = now;
+        for row in map.sessions.iter_mut().filter(|row| row.id == session.id) {
+            row.ended_at = now;
+        }
+        return map;
+    }
+    let map = build_live_map(session, app);
+    session.live = Some(LiveCache { version: session.version, app: app.to_string(), map: map.clone() });
+    map
+}
+
+fn build_live_map(session: &ScreenSession, app: &str) -> bh_screenmap::ScreenMap {
+    #[cfg(test)]
+    LIVE_BUILDS.with(|builds| builds.set(builds.get() + 1));
     let info = bh_screenmap::SessionInfo {
         id: session.id,
         ended_at: now_ms(),
@@ -480,6 +511,8 @@ impl AgentStore {
             fixed_app: None,
             unmapped_taps: 0,
             app_session: None,
+            version: 0,
+            live: None,
         });
         state.noted = None;
         state.tap_error = None;
@@ -494,6 +527,7 @@ impl AgentStore {
         let mut state = self.screenmap_state.lock().unwrap();
         if let Some(session) = state.session.as_mut() {
             session.events.push(event);
+            session.version += 1;
             session.dirty = true;
             if session.events.len() > EVENT_CAP + EVENT_SLACK {
                 trim_events(&mut session.events);
@@ -558,7 +592,11 @@ impl AgentStore {
             session.dirty = false;
             return;
         };
+        let before = session.events.len();
         trim_events(&mut session.events);
+        if session.events.len() != before {
+            session.version += 1;
+        }
         load_base(session, Some(&dir), &app);
         let merged = live_map(session, &app);
         if bh_screenmap::persist::store(&dir, &merged).is_ok() {
@@ -688,6 +726,7 @@ impl AgentStore {
         if current == app {
             if let Some(session) = state.session.as_mut() {
                 session.events.clear();
+                session.version += 1;
                 session.base = None;
                 session.base_loaded = true;
                 session.dirty = false;
@@ -910,6 +949,7 @@ impl AgentStore {
             let previous = session.app_session.replace(id);
             if previous.is_some_and(|previous| previous != id) {
                 session.events.push(bh_screenmap::Event::Restart { time });
+                session.version += 1;
                 session.dirty = true;
             }
         }
@@ -1498,6 +1538,37 @@ mod tests {
         let (apps, _) = s.screenmap_apps();
         assert_eq!(apps[0].shots, vec!["CART".to_string(), "HOME".to_string()]);
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn polling_an_unchanged_session_does_not_rebuild_the_live_map() {
+        let s = named("com.app");
+        s.screenmap_begin("d", None);
+        s.ingest_traffic(&signal(1, "HOME", 1000.0));
+        s.ingest_traffic(&signal(2, "CART", 2000.0));
+        let builds = || LIVE_BUILDS.with(|b| b.get());
+        let first = s.screenmap_status(None);
+        let after_first = builds();
+        for _ in 0..5 {
+            let polled = s.screenmap_status(None);
+            assert_eq!(polled.map.screens, first.map.screens);
+            assert_eq!(polled.map.transitions, first.map.transitions);
+        }
+        assert_eq!(builds(), after_first);
+        s.ingest_traffic(&signal(3, "LOGIN", 3000.0));
+        let changed = s.screenmap_status(None);
+        assert_eq!(builds(), after_first + 1);
+        assert_eq!(visits(&changed.map, "LOGIN"), 1);
+    }
+
+    #[test]
+    fn a_reset_invalidates_the_cached_live_map() {
+        let s = named("com.app");
+        s.screenmap_begin("d", None);
+        s.ingest_traffic(&signal(1, "HOME", 1000.0));
+        assert_eq!(visits(&s.screenmap_status(None).map, "HOME"), 1);
+        s.screenmap_reset("com.app").unwrap();
+        assert_eq!(visits(&s.screenmap_status(None).map, "HOME"), 0);
     }
 
     #[test]
