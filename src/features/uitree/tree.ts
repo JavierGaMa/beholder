@@ -82,3 +82,27 @@ export function formatBounds(bounds: [number, number, number, number]): string {
   const [left, top, right, bottom] = bounds;
   return `[${left},${top}][${right},${bottom}] ${right - left}x${bottom - top}`;
 }
+
+function area([left, top, right, bottom]: [number, number, number, number]): number {
+  return Math.max(0, right - left) * Math.max(0, bottom - top);
+}
+
+export function nodeAt(nodes: TreeNode[], x: number, y: number): TreeNode | null {
+  let best: TreeNode | null = null;
+  const walk = (list: TreeNode[]) => {
+    for (const node of list) {
+      const [left, top, right, bottom] = node.bounds;
+      if (x >= left && x < right && y >= top && y < bottom && area(node.bounds) > 0) {
+        if (!best || area(node.bounds) <= area(best.bounds)) best = node;
+      }
+      walk(node.children);
+    }
+  };
+  walk(nodes);
+  return best;
+}
+
+export function ancestorIds(id: string): string[] {
+  const parts = id.split(".");
+  return parts.slice(0, -1).map((_, i) => parts.slice(0, i + 1).join("."));
+}

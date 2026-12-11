@@ -22,3 +22,14 @@ export interface TreeRow {
   node: TreeNode;
   depth: number;
 }
+
+export interface UiScreen {
+  src: string;
+  width: number;
+  height: number;
+}
+
+export interface UiSnapshot {
+  roots: UiNode[];
+  screen: UiScreen | null;
+}

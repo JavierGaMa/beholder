@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import { ChevronDown, ChevronRight, Copy, RefreshCw, Search, TextCursorInput } from "lucide-react";
 import { Button } from "../../components/ui/Button";
@@ -10,18 +10,20 @@ import { qError } from "../../lib/query";
 import { useUiTree } from "../../queries/uitree";
 import { useTraffic } from "../../store/traffic";
 import {
+  ancestorIds,
   countNodes,
   defaultExpanded,
   filterTree,
   findNode,
   formatBounds,
+  nodeAt,
   rowLabel,
   shortClass,
   shortId,
   visibleRows,
   withIds,
 } from "./tree";
-import type { TreeNode } from "./types";
+import type { TreeNode, UiScreen } from "./types";
 
 const INDENT = 14;
 
@@ -64,6 +66,7 @@ function Row({
   selected,
   onToggle,
   onSelect,
+  onHover,
 }: {
   node: TreeNode;
   depth: number;
@@ -71,11 +74,15 @@ function Row({
   selected: boolean;
   onToggle: () => void;
   onSelect: () => void;
+  onHover: (id: string | null) => void;
 }) {
   const branch = node.children.length > 0;
   const label = rowLabel(node);
   return (
     <div
+      data-node={node.id}
+      onMouseEnter={() => onHover(node.id)}
+      onMouseLeave={() => onHover(null)}
       className={clsx(
         "flex items-center gap-1 rounded-[6px] pr-2 text-[12px]",
         selected ? "bg-surface-2 ring-1 ring-line" : "hover:bg-surface-2/60",
@@ -116,6 +123,69 @@ function Attribute({ name, value, onCopy }: { name: string; value: string; onCop
           <Copy size={13} />
         </Button>
       )}
+    </div>
+  );
+}
+
+function Box({ node, screen, tone }: { node: TreeNode; screen: UiScreen; tone: "selected" | "hover" }) {
+  const [left, top, right, bottom] = node.bounds;
+  return (
+    <div
+      aria-hidden="true"
+      className={clsx(
+        "pointer-events-none absolute",
+        tone === "selected"
+          ? "bg-accent/20 shadow-[0_0_0_2px_var(--accent),0_0_0_9999px_rgba(0,0,0,0.35)]"
+          : "shadow-[0_0_0_1px_var(--accent)]",
+      )}
+      style={{
+        left: `${(left / screen.width) * 100}%`,
+        top: `${(top / screen.height) * 100}%`,
+        width: `${((right - left) / screen.width) * 100}%`,
+        height: `${((bottom - top) / screen.height) * 100}%`,
+      }}
+    />
+  );
+}
+
+function ScreenPreview({
+  screen,
+  roots,
+  selected,
+  hovered,
+  onPick,
+  onHover,
+}: {
+  screen: UiScreen;
+  roots: TreeNode[];
+  selected: TreeNode | null;
+  hovered: TreeNode | null;
+  onPick: (node: TreeNode) => void;
+  onHover: (id: string | null) => void;
+}) {
+  const point = (e: React.MouseEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    return nodeAt(roots, ((e.clientX - rect.left) / rect.width) * screen.width, ((e.clientY - rect.top) / rect.height) * screen.height);
+  };
+  return (
+    <div className="flex h-full min-h-0 flex-col items-center gap-2">
+      <div
+        className="relative max-h-full cursor-crosshair overflow-hidden rounded-[14px] ring-1 ring-line"
+        style={{ aspectRatio: `${screen.width} / ${screen.height}`, height: "100%" }}
+        onMouseMove={(e) => onHover(point(e)?.id ?? null)}
+        onMouseLeave={() => onHover(null)}
+        onClick={(e) => {
+          const node = point(e);
+          if (node) onPick(node);
+        }}
+      >
+        <img src={screen.src} alt="The device screen when the tree was read" className="block h-full w-full select-none" draggable={false} />
+        {hovered && hovered.id !== selected?.id && <Box node={hovered} screen={screen} tone="hover" />}
+        {selected && <Box node={selected} screen={screen} tone="selected" />}
+      </div>
+      <p className="shrink-0 text-[11px] text-muted">
+        {hovered ? `${shortClass(hovered.class)} ${rowLabel(hovered)}`.trim() : "Click the screen to find an element in the tree"}
+      </p>
     </div>
   );
 }
@@ -168,12 +238,23 @@ export function UiTreeView() {
   const [filter, setFilter] = useState("");
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [selected, setSelected] = useState<string | null>(null);
+  const [hover, setHover] = useState<string | null>(null);
+  const treeRef = useRef<HTMLDivElement>(null);
 
-  const roots = useMemo(() => withIds(query.data ?? []), [query.data]);
+  const roots = useMemo(() => withIds(query.data?.roots ?? []), [query.data]);
+  const screen = query.data?.screen ?? null;
   const filtering = filter.trim().length > 0;
   const shown = useMemo(() => filterTree(roots, filter), [roots, filter]);
   const rows = useMemo(() => visibleRows(shown, expanded, filtering), [shown, expanded, filtering]);
   const current = findNode(roots, selected);
+  const hovered = findNode(roots, hover);
+
+  function pick(node: TreeNode) {
+    setFilter("");
+    setExpanded((prev) => new Set([...prev, ...ancestorIds(node.id)]));
+    setSelected(node.id);
+    requestAnimationFrame(() => treeRef.current?.querySelector(`[data-node="${node.id}"]`)?.scrollIntoView({ block: "center" }));
+  }
 
   useEffect(() => {
     setExpanded(defaultExpanded(roots));
@@ -231,7 +312,7 @@ export function UiTreeView() {
         />
       ) : (
         <div className="flex min-h-0 flex-1">
-          <div className="min-w-0 flex-1 overflow-auto px-3 py-3" role="tree" aria-label="UI tree">
+          <div ref={treeRef} className="min-w-0 flex-1 overflow-auto px-3 py-3" role="tree" aria-label="UI tree">
             {rows.length === 0 && <p className="px-2 py-3 text-[12px] text-muted">No node matches this filter.</p>}
             {rows.map(({ node, depth }) => (
               <Row
@@ -242,10 +323,16 @@ export function UiTreeView() {
                 selected={node.id === selected}
                 onToggle={() => toggle(node.id)}
                 onSelect={() => setSelected(node.id)}
+                onHover={setHover}
               />
             ))}
           </div>
-          <aside className="w-[380px] shrink-0 overflow-auto border-l border-line px-4 py-4">
+          {screen && (
+            <div className="w-[320px] shrink-0 border-l border-line px-4 py-4">
+              <ScreenPreview screen={screen} roots={roots} selected={current} hovered={hovered} onPick={pick} onHover={setHover} />
+            </div>
+          )}
+          <aside className="w-[340px] shrink-0 overflow-auto border-l border-line px-4 py-4">
             {current ? (
               <Details node={current} />
             ) : (

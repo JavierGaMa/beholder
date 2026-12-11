@@ -1,9 +1,44 @@
 use crate::state::AppState;
+use base64::Engine;
+use bh_device::CommandRunner;
 use bh_screenmap::tree::{parse_tree, UiNode};
+use serde::Serialize;
 use tauri::State;
 
+#[derive(Serialize)]
+pub struct UiSnapshot {
+    roots: Vec<UiNode>,
+    screen: Option<Screen>,
+}
+
+#[derive(Serialize)]
+pub struct Screen {
+    src: String,
+    width: u32,
+    height: u32,
+}
+
+fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.len() < 24 || &bytes[..8] != b"\x89PNG\r\n\x1a\n" || &bytes[12..16] != b"IHDR" {
+        return None;
+    }
+    let read = |at: usize| u32::from_be_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
+    Some((read(16), read(20)))
+}
+
+fn screen(runner: &impl CommandRunner, serial: &str) -> Option<Screen> {
+    let file = std::env::temp_dir().join(format!("beholder-uitree-{}.png", std::process::id()));
+    let out = runner.run_to_file(&["-s", serial, "exec-out", "screencap -p"], &file).ok()?;
+    let bytes = if out.success { std::fs::read(&file).ok() } else { None };
+    let _ = std::fs::remove_file(&file);
+    let bytes = bytes?;
+    let (width, height) = png_size(&bytes)?;
+    let src = format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(&bytes));
+    Some(Screen { src, width, height })
+}
+
 #[tauri::command]
-pub async fn ui_tree(state: State<'_, AppState>, serial: String) -> Result<Vec<UiNode>, String> {
+pub async fn ui_tree(state: State<'_, AppState>, serial: String) -> Result<UiSnapshot, String> {
     let runner = state.get_runner().await.map_err(|e| e.to_string())?;
     tokio::task::spawn_blocking(move || {
         let xml = crate::taps::hierarchy_xml(&runner, &serial)?;
@@ -12,8 +47,23 @@ pub async fn ui_tree(state: State<'_, AppState>, serial: String) -> Result<Vec<U
             let raw: String = xml.trim().chars().take(500).collect();
             return Err(format!("unreadable UI dump: {raw}"));
         }
-        Ok(roots)
+        let screen = screen(runner.as_ref(), &serial);
+        Ok(UiSnapshot { roots, screen })
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn png_size_reads_the_header_and_rejects_other_bytes() {
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        png.extend_from_slice(&1080u32.to_be_bytes());
+        png.extend_from_slice(&2400u32.to_be_bytes());
+        assert_eq!(png_size(&png), Some((1080, 2400)));
+        assert_eq!(png_size(b"not a png at all, just text"), None);
+    }
 }

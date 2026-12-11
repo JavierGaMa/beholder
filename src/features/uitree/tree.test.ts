@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { countNodes, defaultExpanded, filterTree, findNode, shortClass, shortId, visibleRows, withIds } from "./tree";
+import { ancestorIds, countNodes, defaultExpanded, filterTree, findNode, nodeAt, shortClass, shortId, visibleRows, withIds } from "./tree";
 import type { UiNode } from "./types";
 
 function node(partial: Partial<UiNode>, children: UiNode[] = []): UiNode {
@@ -105,5 +105,35 @@ describe("helpers", () => {
     expect(shortClass("Plain")).toBe("Plain");
     expect(shortId("com.app:id/login")).toBe("login");
     expect(shortId("login")).toBe("login");
+  });
+});
+
+describe("screen picking", () => {
+  const leaf = (bounds: [number, number, number, number], text: string): UiNode => ({
+    class: "android.widget.TextView",
+    resourceId: "",
+    text,
+    contentDesc: "",
+    package: "app",
+    bounds,
+    clickable: false,
+    enabled: true,
+    focused: false,
+    checked: false,
+    scrollable: false,
+    children: [],
+  });
+  const roots = withIds([{ ...leaf([0, 0, 1080, 2400], "root"), children: [leaf([0, 0, 1080, 200], "bar"), { ...leaf([0, 200, 1080, 2400], "body"), children: [leaf([100, 300, 400, 400], "button")] }] }]);
+
+  it("picks the smallest node under the point", () => {
+    expect(nodeAt(roots, 150, 350)?.text).toBe("button");
+    expect(nodeAt(roots, 900, 900)?.text).toBe("body");
+    expect(nodeAt(roots, 10, 10)?.text).toBe("bar");
+    expect(nodeAt(roots, 5000, 10)).toBeNull();
+  });
+
+  it("lists the ancestors to expand for a node", () => {
+    expect(ancestorIds("0.1.0")).toEqual(["0", "0.1"]);
+    expect(ancestorIds("0")).toEqual([]);
   });
 });

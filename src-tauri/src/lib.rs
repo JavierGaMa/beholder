@@ -270,6 +270,7 @@ pub fn run() {
             commands::lab::lab_create_test,
             commands::lab::lab_delete_test,
             commands::lab::lab_open,
+            commands::lab::lab_artifact,
             commands::agent::screenmap_current,
             commands::agent::screenmap_save,
             commands::agent::screenmap_reset,
