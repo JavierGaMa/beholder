@@ -73,6 +73,48 @@ function hostRulesSnapshot() {
   };
 }
 
+function mockLab() {
+  const step = (index: number, kind: string, target: string, durationMs: number, shutdown = false) => ({
+    index,
+    kind,
+    target,
+    status: "pass",
+    durationMs,
+    shutdown,
+  });
+  const steps = [
+    step(0, "await", "visible id=btn_nav_to_shopping_cart_home_360", 1900),
+    step(2, "tap", "id=btn_nav_to_shopping_cart_home_360", 3500),
+    step(6, "tap", "id=txt_Ver productos", 400),
+    step(10, "tap", "id=category_1_image_category", 600),
+    step(15, "tap", "id=btn_order_entry_product_0_counter_counter_initial", 900),
+    step(16, "await", "visible id=btn_order_entry_product_0_counter_counter_solid", 5000),
+    step(23, "tap", "id=txt_shopping_cart_product_0_delete_text", 600, true),
+  ];
+  const run = (durationMs: number, vars: Record<string, string>) => ({
+    ok: true, passed: 23, failed: 0, errored: 0, skipped: 0, startedAt: Date.now() - 600_000, durationMs, device: "emulator-5554", steps, vars,
+  });
+  return {
+    dir: "/Users/me/e2e-lab",
+    tests: [".argent/e2e/shop/checkout/add-to-cart.yaml"],
+    problems: [],
+    running: { matrix: "matrices/shop-plp.toml", row: "third", queue: ["third"], step: 13, startedAt: Date.now() - 18_000 },
+    matrices: [
+      {
+        file: "matrices/shop-plp.toml",
+        test: ".argent/e2e/shop/checkout/add-to-cart.yaml",
+        app: "com.example.shop",
+        prerequisite: "Signed in, client detail visible, cart empty",
+        rows: [
+          { name: "first", vars: { category: "1", product: "0" }, last: run(31400, { category: "1", product: "0" }) },
+          { name: "second", vars: { category: "1", product: "1" }, last: run(34800, { category: "1", product: "1" }) },
+          { name: "third", vars: { category: "2", product: "0" }, last: null },
+        ],
+      },
+    ],
+  };
+}
+
 async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   if (ROUTE_MOCK_COMMANDS.includes(cmd)) return routesMock.invoke(cmd, args) as Promise<T>;
   switch (cmd) {
@@ -103,6 +145,8 @@ async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>): Promi
           { tier: "full", state: "locked", detail: "Needs Magisk root. Unlocks HTTPS of any app without pinning and the database viewer." },
         ],
       } as T;
+    case "lab_read":
+      return mockLab() as T;
     case "console_apps":
       return [
         { package: "com.example.shop", pid: 4211 },

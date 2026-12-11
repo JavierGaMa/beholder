@@ -5,10 +5,10 @@ import { ScreenDetails } from "./ScreenDetails";
 import { screenRequestsQueryKey } from "../../queries/screenmap";
 import { map } from "./fixtures";
 
-function render(live: boolean, ids: number[] | undefined): string {
+function render(live: boolean, ids: number[] | undefined, unresolved?: [number, number][]): string {
   const client = new QueryClient();
   if (ids) client.setQueryData(screenRequestsQueryKey(map.app, "HOME"), ids);
-  const screen = map.screens.find((s) => s.name === "HOME")!;
+  const screen = { ...map.screens.find((s) => s.name === "HOME")!, unresolved };
   return renderToStaticMarkup(
     <QueryClientProvider client={client}>
       <ScreenDetails map={map} screen={screen} steps={undefined} now={1_000_000} live={live} />
@@ -32,5 +32,21 @@ describe("requests made here", () => {
     const html = render(true, []);
     expect(html).toMatch(/<button[^>]*disabled[^>]*>.*No requests made here/);
     expect(render(true, undefined)).toContain("No requests made here");
+  });
+});
+
+describe("taps with no element", () => {
+  it("counts them and says what to do", () => {
+    const html = render(false, undefined, [
+      [0.2, 0.3],
+      [0.5, 0.6],
+    ]);
+    expect(html).toContain("2 taps landed where no element could be named");
+    expect(html).toContain("Add a testID");
+  });
+
+  it("is hidden when every tap was resolved", () => {
+    expect(render(false, undefined)).not.toContain("Taps with no element");
+    expect(render(false, undefined, [])).not.toContain("Taps with no element");
   });
 });

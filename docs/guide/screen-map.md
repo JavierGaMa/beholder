@@ -36,7 +36,8 @@ Selecting a screen opens its detail panel:
 
 - The screenshot, with tapped elements outlined
 - **Tapped here**: each element, where it led and how many times
-- **Not tapped yet**: clickable elements seen on the screen that nobody tapped
+- **Not tapped yet**: clickable elements with a `testID` seen on the screen that nobody tapped
+- **Taps with no element**: taps that landed where no element could be named, marked on the screenshot. Add a `testID` to the control under each mark
 - **Steps to reach** the screen, with **Copy**
 - **Open N requests made here**, which filters the Requests view to the calls made while that screen was current
 
@@ -67,13 +68,22 @@ The screenshots show whatever was on screen, real data included: keep that folde
 - Taps need a running capture on a device that `adb` can read. Set `taps = false` in `[screenmap]` to turn the tap recorder off
 - Reading the screen with `uiautomator dump` takes about two seconds, so a tap made right after a screen change can be missed or resolved against the previous screen
 - Swipes are not recorded, only taps
-- Android allows one UI automation client at a time. While another tool keeps its helper on the device (Argent does, after driving the app), `uiautomator dump` is killed and no taps are recorded; the map view shows the error. Map by hand first, then hand the exported map to the agent
-- Taps on elements with no `testID` fall back to the content description or the text, which can change with the language or the data
+- Android allows one UI automation client at a time. While Argent keeps its helper on the device, Beholder reads the screen through that helper instead of `uiautomator dump`, so taps made by hand or by Argent are still recorded. Any other tool that holds the UI automation service makes the dump fail, and the map view shows the error
+- Taps on elements with no `testID` fall back to the content description or the text, which can change with the language or the data. Elements nobody tapped are kept only when they have a `testID`
+- A tap is never resolved to an element that covers more than half the screen. It is kept as a tap with no element, up to the 20 most recent per screen, and names no transition
+- A snapshot taken within 10 seconds after a tap belongs to the screen that tap opened, when its screen view arrives in that time
+- A snapshot takes a few seconds. A tap that lands before the snapshot of the previous touch is ready counts only when the next snapshot still shows the same element under it; otherwise it is kept as a tap with no element
+- Only touches on the touch screen are seen. Argent on an emulator touches the screen like a finger and is recorded; taps injected with `adb shell input tap` are not
+- A new app session id in the analytics events means the app restarted: the screen before it gets no transition to the screen after it
+- When the content changes and no screen view arrives, Beholder compares the `testID` elements with the ones known for the current screen. If most are new and they match a saved screen, it enters that screen and names the tap that opened it. If they match nothing, it treats them as a dialog or sheet: its elements and taps are not added to the screen below
+- Analytics names that are states of a screen, not screens, create false screens and transitions. List them in `ignore` under `[screenmap]`
 - The map is built for portrait orientation
 - Signal bodies larger than the capture limit of 256 KB, or sent compressed, are skipped
 - Request attribution was removed: the map no longer lists the calls each screen makes. Version 1 map files are not read, so export again to get a version 2 file
 
 If the recorder cannot reach the device, the capture keeps running and the view shows the raw `adb` error.
+
+Taps made before the first screen view of a capture go to the saved screen whose `testID` elements match what is on screen. If none matches and no screen view arrives during the capture, taps are grouped under one provisional screen named `(no screen view)`, with no transitions, and after several taps the view shows a notice. This happens when the build sends no analytics or sends them somewhere else: point `signal_host`, `signal_path` and `type_value` in `[screenmap]` at the request that reports screen views. Without a screen view Beholder learns the app from the first tap on an element with a `testID`; taps before that are counted in the notice and not mapped. Set `app` in `[screenmap]` to map them from the start.
 
 ## Agents
 

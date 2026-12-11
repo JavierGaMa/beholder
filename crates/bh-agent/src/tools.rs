@@ -48,6 +48,14 @@ pub const TOOL_CATALOG: &[ToolSpec] = &[
         description: "Run a read-only SQL query (SELECT only; writes rejected) against a pulled device-DB snapshot. Only databases pulled while Beholder ran the agent bridge are available.",
     },
     ToolSpec {
+        name: "beholder_db_pull",
+        description: "List an app's databases on the device (omit db), or pull a fresh snapshot of one (pass db) so beholder_db_query can read it. Reads only; the device copy is never changed. Needs adb root, su or a debuggable app.",
+    },
+    ToolSpec {
+        name: "beholder_lab",
+        description: "The test lab folder set under [lab] in config.toml: its Argent e2e tests and its test matrices (matrices/*.toml, each with a test, an app and rows of vars). Run a row with `argent e2e run <test> --var NAME=value`.",
+    },
+    ToolSpec {
         name: "beholder_screenmap",
         description: "Screen map of an app, built from taps and screen views and grown across capture sessions: its screens, the element tapped for each transition, elements tapped and not tapped per screen, the steps to reach each screen, and the folder holding the screenshots. Defaults to the live app, or pass app for another mapped app.",
     },

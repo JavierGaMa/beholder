@@ -10,6 +10,7 @@ bh-db = { workspace = true }
 bh-screenmap = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+toml = "1.1.4"
 tokio = { workspace = true }
 
 [dev-dependencies]

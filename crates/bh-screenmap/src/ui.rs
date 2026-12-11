@@ -188,9 +188,12 @@ fn nodes(xml: &str) -> Vec<Node> {
     out
 }
 
+const SYSTEM_UI: &str = "com.android.systemui";
+
 pub fn parse_dump(xml: &str) -> Option<Dump> {
     let all = nodes(xml);
-    let root = all.first()?;
+    let largest = all.iter().filter(|node| node.package != SYSTEM_UI).map(Node::area).max()?;
+    let root = all.iter().find(|node| node.package != SYSTEM_UI && node.area() == largest)?;
     let width = (root.rect[2] - root.rect[0]) as f32;
     let height = (root.rect[3] - root.rect[1]) as f32;
     if width <= 0.0 || height <= 0.0 {
@@ -199,7 +202,7 @@ pub fn parse_dump(xml: &str) -> Option<Dump> {
     let (origin_x, origin_y) = (root.rect[0] as f32, root.rect[1] as f32);
     let mut elements = Vec::new();
     for (index, node) in all.iter().enumerate() {
-        if node.area() <= 0 {
+        if node.area() <= 0 || (!node.package.is_empty() && node.package != root.package) {
             continue;
         }
         let identity = node.identity().or_else(|| {
@@ -247,10 +250,13 @@ fn as_seen(element: &UiElement) -> Seen {
     }
 }
 
+const BACKDROP_AREA: f32 = 0.5;
+
 pub fn resolve(dump: &Dump, x: f32, y: f32) -> Option<Seen> {
     let smallest = |clickable_only: bool| {
         dump.elements
             .iter()
+            .filter(|element| area(element) <= BACKDROP_AREA)
             .filter(|element| holds(element, x, y) && (!clickable_only || element.clickable))
             .min_by(|a, b| area(a).total_cmp(&area(b)))
     };
@@ -424,6 +430,18 @@ mod tests {
     }
 
     #[test]
+    fn resolve_never_names_a_container_covering_most_of_the_screen() {
+        let xml = node(&format!(
+            "{}{}",
+            leaf("", "main_container", "", true, "[0,0][100,190]"),
+            leaf("", "btn_small", "", true, "[10,10][30,30]"),
+        ));
+        let dump = parse_dump(&xml).unwrap();
+        assert_eq!(resolve(&dump, 0.2, 0.1).unwrap().id, "btn_small");
+        assert!(resolve(&dump, 0.8, 0.8).is_none());
+    }
+
+    #[test]
     fn resolve_outside_everything_is_none() {
         let dump = parse_dump(DUMP).unwrap();
         assert!(resolve(&dump, 0.5, 0.05).is_none());
@@ -443,5 +461,15 @@ mod tests {
         let dump = parse_dump(&xml).unwrap();
         let ids: Vec<String> = seen(&dump).into_iter().map(|s| s.id).collect();
         assert_eq!(ids, ["b", "a"]);
+    }
+
+    #[test]
+    fn a_dump_with_several_windows_keeps_the_app_window() {
+        let xml = r#"<?xml version='1.0' ?><hierarchy rotation="0"><node index="0" text="" resource-id="" class="android.widget.FrameLayout" package="com.android.systemui" content-desc="" clickable="false" bounds="[0,0][1280,140]"><node index="0" text="" resource-id="battery" class="android.view.View" package="com.android.systemui" content-desc="" clickable="true" bounds="[1100,20][1260,120]" /></node><node index="0" text="" resource-id="" class="android.widget.FrameLayout" package="com.app" content-desc="" clickable="false" bounds="[0,0][1280,2856]"><node index="0" text="" resource-id="btn_go" class="android.view.ViewGroup" package="com.app" content-desc="" clickable="true" bounds="[0,1428][640,2142]" /></node></hierarchy>"#;
+        let dump = parse_dump(xml).unwrap();
+        assert_eq!(dump.package, "com.app");
+        let ids: Vec<&str> = dump.elements.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["btn_go"]);
+        assert_eq!(dump.elements[0].bounds, [0.0, 0.5, 0.5, 0.25]);
     }
 }

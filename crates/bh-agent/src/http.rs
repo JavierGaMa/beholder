@@ -204,7 +204,29 @@ async fn route_post(store: &Arc<AgentStore>, target: &str, body: &str) -> (u16, 
                 .await
                 .unwrap_or_else(|_| (500, json!({ "error": "internal" })))
         }
+        "/db/pull" => {
+            let store = store.clone();
+            let body = body.to_string();
+            tokio::task::spawn_blocking(move || route_db_pull(&store, &body))
+                .await
+                .unwrap_or_else(|_| (500, json!({ "error": "internal" })))
+        }
         _ => (404, json!({ "error": "not_found" })),
+    }
+}
+
+fn route_db_pull(store: &AgentStore, body: &str) -> (u16, Value) {
+    let parsed: Value = match serde_json::from_str(body) {
+        Ok(v) => v,
+        Err(_) => return (400, json!({ "error": "invalid_json" })),
+    };
+    let field = |name: &str| parsed.get(name).and_then(Value::as_str).filter(|s| !s.is_empty());
+    let (Some(serial), Some(pkg)) = (field("serial"), field("pkg")) else {
+        return (400, json!({ "error": "missing_field" }));
+    };
+    match store.pull_database(serial, pkg, field("db")) {
+        Ok(result) => (200, result),
+        Err(e) => (400, json!({ "error": e })),
     }
 }
 
@@ -262,6 +284,10 @@ fn route(store: &AgentStore, target: &str) -> (u16, Value) {
     match path {
         "/focus" => (200, store.focus()),
         "/metrics" => (200, store.metrics_json()),
+        "/lab" => match store.lab() {
+            Some(lab) => (200, lab),
+            None => (404, json!({ "error": "no lab: set dir under [lab] in config.toml" })),
+        },
         "/screenmap" => (200, screenmap_json(store, query.get("app").map(|s| s.as_str()))),
         "/screenmap/apps" => {
             let (apps, sessions) = store.screenmap_apps();
@@ -329,6 +355,9 @@ fn screenmap_json(store: &AgentStore, app: Option<&str>) -> Value {
     if let Some(object) = value.as_object_mut() {
         object.insert("steps".into(), serde_json::to_value(&status.steps).unwrap_or(Value::Null));
         object.insert("screenshots".into(), screenshots);
+        if let Some(warning) = &status.signal_warning {
+            object.insert("warning".into(), Value::String(warning.clone()));
+        }
     }
     value
 }
@@ -513,6 +542,40 @@ mod tests {
         let status: u16 = text.split_whitespace().nth(1).unwrap().parse().unwrap();
         let body = text.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
         (status, serde_json::from_str(body).unwrap())
+    }
+
+    #[tokio::test]
+    async fn db_pull_route_pulls_then_the_snapshot_is_queryable() {
+        let path = temp_db("agent-pull.db");
+        let store = store_with_one();
+        let local = path.to_str().unwrap().to_string();
+        store.set_db_puller(move |_, _, db| match db {
+            Some(_) => Ok(json!({ "local_path": local.clone() })),
+            None => Ok(json!([{ "name": "q.db" }])),
+        });
+        let server = serve_with(store, "127.0.0.1:0", "tok", None).await.unwrap();
+        let (status, body) = post(server.port, "tok", "/db/pull", r#"{"serial":"emu-1","pkg":"com.app"}"#).await;
+        assert_eq!(status, 200);
+        assert_eq!(body[0]["name"], "q.db");
+        let (status, _) = post(server.port, "tok", "/db/pull", r#"{"serial":"emu-1","pkg":"com.app","db":"q.db"}"#).await;
+        assert_eq!(status, 200);
+        let (status, body) = post(
+            server.port,
+            "tok",
+            "/db/query",
+            r#"{"serial":"emu-1","pkg":"com.app","db":"q.db","sql":"SELECT * FROM t"}"#,
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(body["row_count"], 2);
+    }
+
+    #[tokio::test]
+    async fn db_pull_route_reports_a_build_without_a_puller() {
+        let server = serve_with(store_with_one(), "127.0.0.1:0", "tok", None).await.unwrap();
+        let (status, body) = post(server.port, "tok", "/db/pull", r#"{"serial":"emu-1","pkg":"com.app"}"#).await;
+        assert_eq!(status, 400);
+        assert!(body["error"].as_str().unwrap().contains("not available"));
     }
 
     #[tokio::test]

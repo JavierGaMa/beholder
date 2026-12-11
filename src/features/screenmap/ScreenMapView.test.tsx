@@ -112,6 +112,12 @@ describe("AppMap", () => {
     const clean = render(status);
     expect(clean).not.toContain("adb: device offline");
   });
+
+  it("says when no screen view arrived", () => {
+    const warning = "No screen views arrived since the capture started";
+    expect(render({ ...status, signalWarning: warning })).toContain(warning);
+    expect(render(status)).not.toContain(warning);
+  });
 });
 
 describe("ScreenDetails", () => {

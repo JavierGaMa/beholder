@@ -54,6 +54,12 @@ impl Default for ConsoleConfig {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct LabConfig {
+    #[serde(default)]
+    pub dir: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AgentConfig {
     #[serde(default = "default_agent_enabled")]
@@ -266,6 +272,8 @@ pub struct UiConfig {
     #[serde(default)]
     pub screenmap: bh_screenmap::Options,
     #[serde(default)]
+    pub lab: LabConfig,
+    #[serde(default)]
     pub window: WindowConfig,
 }
 
@@ -302,6 +310,7 @@ impl Default for UiConfig {
             proxy: ProxyConfig::default(),
             routes: RoutesConfig::default(),
             screenmap: bh_screenmap::Options::default(),
+            lab: LabConfig::default(),
             window: WindowConfig::default(),
         }
     }
@@ -347,7 +356,7 @@ const PROXY_TLS_BYPASS_DOC: &str = "# tls_bypass_hosts = CONNECT tunnels to thes
 
 const ROUTES_DOC: &str = "# files = absolute paths of route files that redirect matching requests to\n# local services; every route starts disabled and is toggled in the Routes view\n";
 
-const SCREENMAP_DOC: &str = "# screen map built from screen views and taps; app names the saved map (empty =\n# the captured package or the focused app), project is an optional absolute\n# React Native project folder read for declared screens;\n# taps = false stops the tap recorder that reads touches and UI snapshots over adb;\n# the remaining keys say which request reports screen views and how to read it\n";
+const SCREENMAP_DOC: &str = "# screen map built from screen views and taps; app names the saved map (empty =\n# the captured package or the focused app), project is an optional absolute\n# React Native project folder read for declared screens;\n# taps = false stops the tap recorder that reads touches and UI snapshots over adb;\n# ignore lists screen view names that are states, not screens, and are skipped;\n# the remaining keys say which request reports screen views and how to read it\n";
 
 const WINDOW_OVERRIDE_DOC: &str = "# keys are optional per-field overrides; unset fields follow the theme's\n# curated look, so delete the section to return to it\n# sidebar_opacity = 86      # 0-100, 100 = solid\n# main_pane_glass = false   # also glaze the request panes\n# blur_radius = 30          # 0-64, desktop blur behind the glaze\n";
 

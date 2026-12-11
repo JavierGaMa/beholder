@@ -302,6 +302,7 @@ export function createScreenMapMock(now: () => number = Date.now) {
             live,
             sessionStartedAt: live ? at - 8 * 60_000 : null,
             tapError: null,
+            signalWarning: null,
           };
         }
         case "screenmap_reset":

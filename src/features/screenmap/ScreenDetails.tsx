@@ -26,6 +26,7 @@ function Stat({ label, value }: { label: string; value: string }) {
 function Shot({ app, screen }: { app: string; screen: Screen }) {
   const shot = useScreenshot(app, screen.name, screen.lastSeen).data;
   const tapped = screen.elements.filter((e): e is Bounded => e.taps > 0 && e.bounds != null);
+  const missed = screen.unresolved ?? [];
   if (shot == null) {
     return (
       <div
@@ -52,6 +53,14 @@ function Shot({ app, screen }: { app: string; screen: Screen }) {
               width: `${e.bounds[2] * 100}%`,
               height: `${e.bounds[3] * 100}%`,
             }}
+          />
+        ))}
+        {missed.map(([x, y]) => (
+          <span
+            key={`${x}-${y}`}
+            data-unresolved=""
+            className="absolute size-2 -translate-x-1/2 -translate-y-1/2 rounded-full border border-warn bg-warn/60"
+            style={{ left: `${x * 100}%`, top: `${y * 100}%` }}
           />
         ))}
       </div>
@@ -87,6 +96,7 @@ export function ScreenDetails({
   const openRequests = useTraffic((s) => s.openScreenRequests);
   const tapped = screen.elements.filter((e) => e.taps > 0).sort((a, b) => b.taps - a.taps || a.id.localeCompare(b.id));
   const untapped = screen.elements.filter((e) => e.taps === 0);
+  const missed = screen.unresolved?.length ?? 0;
   const path = steps ?? [];
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -167,6 +177,14 @@ export function ScreenDetails({
             </ul>
           )}
         </section>
+        {missed > 0 && (
+          <section aria-label="Taps with no element">
+            <Heading>Taps with no element</Heading>
+            <p className="text-[12px] text-warn">
+              {`${plural(missed, "tap")} landed where no element could be named. Add a testID to the control under each mark on the screenshot.`}
+            </p>
+          </section>
+        )}
         <section aria-label="Steps to reach">
           <div className="mb-1.5 flex items-center justify-between">
             <h3 className="text-[11px] font-semibold uppercase tracking-wide text-muted">Steps to reach</h3>

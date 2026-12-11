@@ -98,6 +98,7 @@ While a capture runs, Beholder counts how many connections each rule skipped or 
 app = ""                    # name of the saved map, empty = focused app
 # project = "/path/to/app"  # React Native project read for declared screens
 taps = true                 # record taps and UI snapshots over adb, false = off
+ignore = []                 # screen view names to skip, for example ["CartEmpty"]
 signal_host = "api2.amplitude.com"
 signal_path = "/2/httpapi"
 events = "events"           # dotted path to the array of events
@@ -105,12 +106,26 @@ type_field = "event_type"
 type_value = "screen_viewed"
 name_field = "event_properties.title"
 time_field = "time"         # epoch milliseconds
+session_field = "session_id" # app session id; a new value means the app restarted
 ```
 
 The section is optional. See [Screen map](/guide/screen-map).
 
 - `app`: the name the map is saved under. Empty uses the app that is focused during the capture
 - `taps`: while a capture runs, Beholder reads touches and UI snapshots over `adb` to record which element you tapped. Set it to `false` to stop the recorder
+- `ignore`: screen view names that are not screens, such as a cart state reported with the same event. They create no screen and no transition. Names already in a saved map stay until you reset it
+
+## Test lab
+
+```toml
+[lab]
+dir = "~/path/to/lab"       # folder with your Argent e2e tests and test matrices
+```
+
+The section is optional. The lab is a folder you keep outside Beholder, usually a private repository, so app data stays out of Beholder. Agents read it with `beholder_lab`:
+
+- `.argent/e2e/**/*.yaml`: Argent e2e tests
+- `matrices/*.toml`: test matrices. Each names a `test`, an `app`, an optional `prerequisite`, and `[[rows]]` with a `name` and the `vars` passed as `argent e2e run <test> --var NAME=value`
 
 ## Themes
 

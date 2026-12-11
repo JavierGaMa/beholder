@@ -186,7 +186,9 @@ describe("searchCommands", () => {
     const cmds = buildPaletteCommands(handlers());
     const ordered = searchCommands(cmds, "", ["clear-requests", "go-to-metrics"]);
     expect(ordered[0]?.id).toBe("go-to-metrics");
-    expect(ordered[10]?.id).toBe("clear-requests");
-    expect(ordered[11]?.id).toBe("open-settings");
+    const firstAction = ordered.findIndex((c) => c.section === "Actions");
+    expect(ordered.slice(0, firstAction).every((c) => c.section === "Navigate")).toBe(true);
+    expect(ordered[firstAction]?.id).toBe("clear-requests");
+    expect(ordered[firstAction + 1]?.id).toBe("open-settings");
   });
 });

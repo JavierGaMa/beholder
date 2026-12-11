@@ -8,6 +8,7 @@ pub mod devices;
 pub mod doctor;
 pub mod export;
 pub mod host_rules;
+pub mod lab;
 pub mod routes;
 pub mod share;
 

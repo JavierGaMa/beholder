@@ -14,6 +14,7 @@ export interface Screen {
   firstSeen: number;
   lastSeen: number;
   elements: ScreenElement[];
+  unresolved?: [number, number][];
 }
 
 export interface TransitionVia {
@@ -54,6 +55,7 @@ export interface ScreenMapStatus {
   live: boolean;
   sessionStartedAt: number | null;
   tapError: string | null;
+  signalWarning: string | null;
 }
 
 export interface AppSummary {

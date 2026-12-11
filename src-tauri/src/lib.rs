@@ -59,6 +59,29 @@ pub fn run() {
                 console_lines: agent_cfg.console_lines,
                 max_body_chars: agent_cfg.max_body_chars,
             }));
+            if let Ok(cache) = app.path().app_cache_dir() {
+                let root = cache.join("db-snapshots");
+                let runner = LazyRunner(std::sync::OnceLock::new());
+                agent_store.set_db_puller(move |serial, pkg, db| match db {
+                    Some(db) => bh_db::pull_snapshot(&runner, serial, pkg, db, &root)
+                        .map_err(|e| e.to_string())
+                        .and_then(|info| serde_json::to_value(info).map_err(|e| e.to_string())),
+                    None => bh_db::list_databases(&runner, serial, pkg)
+                        .map_err(|e| e.to_string())
+                        .and_then(|files| serde_json::to_value(files).map_err(|e| e.to_string())),
+                });
+            }
+            if let Ok(dir) = app.path().app_local_data_dir() {
+                let config_dir = dir.clone();
+                agent_store.set_lab_dir(move || {
+                    let configured = bh_config::load(&config_dir).ok()?.lab.dir?;
+                    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+                    match (configured.strip_prefix("~/"), home) {
+                        (Some(rest), Some(home)) => Some(home.join(rest)),
+                        _ => Some(std::path::PathBuf::from(configured)),
+                    }
+                });
+            }
             if let Ok(dir) = app.path().app_local_data_dir() {
                 agent_store.set_screenmap_dir(dir.join("screenmap").join("maps"));
                 let screens = screenshots::screens_dir(&dir);
@@ -230,6 +253,8 @@ pub fn run() {
             commands::share::share_status,
             commands::export::format_curl,
             commands::agent::screenmap_apps,
+            commands::lab::lab_read,
+            commands::lab::lab_run,
             commands::agent::screenmap_current,
             commands::agent::screenmap_save,
             commands::agent::screenmap_reset,

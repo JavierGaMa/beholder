@@ -102,6 +102,24 @@ fn tools_descriptor() -> Value {
                 }
             },
             {
+                "name": "beholder_db_pull",
+                "description": "List an app's databases on the device (omit db), or pull a fresh snapshot of one (pass db) so beholder_db_query can read it. Reads only; the device copy is never changed. Needs adb root, su or a debuggable app.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "serial": { "type": "string" },
+                        "pkg": { "type": "string" },
+                        "db": { "type": "string" }
+                    },
+                    "required": ["serial", "pkg"]
+                }
+            },
+            {
+                "name": "beholder_lab",
+                "description": "The test lab folder set under [lab] in config.toml: its Argent e2e tests and its test matrices (matrices/*.toml, each with a test, an app and rows of vars). Run a row with `argent e2e run <test> --var NAME=value`.",
+                "inputSchema": { "type": "object", "properties": {} }
+            },
+            {
                 "name": "beholder_screenmap",
                 "description": "Screen map of an app, built from taps and screen views and grown across capture sessions: its screens, the element tapped for each transition, elements tapped and not tapped per screen, the steps to reach each screen, and the folder holding the screenshots. Defaults to the live app, or pass app for another mapped app.",
                 "inputSchema": {
@@ -221,6 +239,18 @@ async fn tool_call(name: &str, args: &Value) -> Result<String, String> {
                 "sql": field("sql")?,
             });
             api_post("/db/query", &payload).await.map(|v| v.to_string())
+        }
+        "beholder_lab" => api_get("/lab").await.map(|v| v.to_string()),
+        "beholder_db_pull" => {
+            let field = |name: &str| args.get(name).and_then(Value::as_str).filter(|s| !s.is_empty());
+            let (Some(serial), Some(pkg)) = (field("serial"), field("pkg")) else {
+                return Err("missing field: serial or pkg".to_string());
+            };
+            let mut payload = serde_json::json!({ "serial": serial, "pkg": pkg });
+            if let Some(db) = field("db") {
+                payload["db"] = Value::from(db);
+            }
+            api_post("/db/pull", &payload).await.map(|v| v.to_string())
         }
         _ => Err(format!("unknown tool: {name}")),
     }
@@ -461,10 +491,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tools_list_has_twelve_tools() {
+    async fn tools_list_has_fourteen_tools() {
         let res = handle_message("tools/list", None).await.unwrap();
         let tools = res["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 12);
+        assert_eq!(tools.len(), 14);
         let names: Vec<&str> = tools
             .iter()
             .filter_map(|t| t.get("name").and_then(Value::as_str))
@@ -480,6 +510,8 @@ mod tests {
             "beholder_snapshots",
             "beholder_snapshot",
             "beholder_db_query",
+            "beholder_db_pull",
+            "beholder_lab",
             "beholder_screenmap",
             "beholder_screenmaps",
         ] {

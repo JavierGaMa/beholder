@@ -19,7 +19,8 @@ export type View =
   | "apks"
   | "console"
   | "database"
-  | "screenmap";
+  | "screenmap"
+  | "lab";
 
 export interface MetroStatus {
   detected: boolean;

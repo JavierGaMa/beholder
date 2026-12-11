@@ -2,9 +2,10 @@ use bh_agent::AgentStore;
 use bh_device::{CommandRunner, RealRunner};
 use bh_screenmap::touch::{self, Touches};
 use bh_screenmap::ui::{self, Dump};
-use bh_screenmap::Event;
+use bh_screenmap::{Event, Kind, Seen};
 use std::collections::VecDeque;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
+use std::net::{SocketAddr, TcpStream};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
@@ -25,6 +26,66 @@ fn host_now_ms() -> f64 {
         * 1000.0
 }
 
+const HELPER_TIMEOUT: Duration = Duration::from_secs(5);
+
+fn forwarded_ports(list: &str, serial: &str) -> Vec<u16> {
+    list.lines()
+        .filter_map(|line| {
+            let mut parts = line.split_whitespace();
+            if parts.next()? != serial {
+                return None;
+            }
+            parts.next()?.strip_prefix("tcp:")?.parse().ok()
+        })
+        .collect()
+}
+
+fn helper_call(port: u16, method: &str) -> Option<serde_json::Value> {
+    let address = SocketAddr::from(([127, 0, 0, 1], port));
+    let mut stream = TcpStream::connect_timeout(&address, Duration::from_millis(300)).ok()?;
+    stream.set_read_timeout(Some(HELPER_TIMEOUT)).ok()?;
+    stream.set_write_timeout(Some(HELPER_TIMEOUT)).ok()?;
+    let request = serde_json::json!({ "id": 1, "method": method, "params": {} });
+    writeln!(stream, "{request}").ok()?;
+    let mut line = String::new();
+    BufReader::new(stream).read_line(&mut line).ok()?;
+    serde_json::from_str::<serde_json::Value>(&line).ok()?.get("result").cloned()
+}
+
+fn helper_xml(port: u16) -> Option<String> {
+    helper_call(port, "getHierarchy")?.get("xml")?.as_str().map(str::to_string)
+}
+
+struct ArgentHelper {
+    runner: Arc<RealRunner>,
+    serial: String,
+    port: Option<u16>,
+    rejected: Vec<u16>,
+}
+
+impl ArgentHelper {
+    fn hierarchy(&mut self) -> Option<String> {
+        if let Some(port) = self.port {
+            if let Some(xml) = helper_xml(port) {
+                return Some(xml);
+            }
+            self.port = None;
+        }
+        let list = self.runner.run(&["-s", &self.serial, "forward", "--list"]).ok()?.stdout;
+        for port in forwarded_ports(&list, &self.serial) {
+            if self.rejected.contains(&port) {
+                continue;
+            }
+            if helper_call(port, "ping").is_some_and(|result| result.get("protocol").is_some()) {
+                self.port = Some(port);
+                return helper_xml(port);
+            }
+            self.rejected.push(port);
+        }
+        None
+    }
+}
+
 fn raw_text(stdout: &str, stderr: &str) -> String {
     let text = if stderr.trim().is_empty() {
         stdout
@@ -35,8 +96,17 @@ fn raw_text(stdout: &str, stderr: &str) -> String {
 }
 
 struct Shot {
+    started_at: f64,
     finished_at: f64,
     dump: Dump,
+    recorded: bool,
+}
+
+struct Pending {
+    time: f64,
+    x: f32,
+    y: f32,
+    element: Seen,
 }
 
 pub struct Recorder<'a> {
@@ -47,14 +117,22 @@ pub struct Recorder<'a> {
     touches: Option<Touches>,
     offset: f64,
     history: VecDeque<Shot>,
+    touched: Option<f64>,
+    pending: Vec<Pending>,
     due: Option<f64>,
     last_flush: f64,
     idle: bool,
     setup_error: Option<String>,
     dump_error: Option<String>,
+    helper: Option<Box<dyn FnMut() -> Option<String> + 'a>>,
 }
 
 impl<'a> Recorder<'a> {
+    pub fn with_helper(mut self, helper: impl FnMut() -> Option<String> + 'a) -> Self {
+        self.helper = Some(Box::new(helper));
+        self
+    }
+
     pub fn new(
         runner: &'a dyn CommandRunner,
         store: Arc<AgentStore>,
@@ -70,11 +148,14 @@ impl<'a> Recorder<'a> {
             touches: None,
             offset: 0.0,
             history: VecDeque::new(),
+            touched: None,
+            pending: Vec::new(),
             due: None,
             last_flush,
             idle: false,
             setup_error: None,
             dump_error: None,
+            helper: None,
         }
     }
 
@@ -133,7 +214,18 @@ impl<'a> Recorder<'a> {
     }
 
     pub fn snapshot(&mut self) {
-        let result = match self.runner.run(&[
+        let started_at = (self.clock)();
+        let helped = self.helper.as_mut().and_then(|helper| helper()).and_then(|xml| ui::parse_dump(&xml));
+        let result = if let Some(dump) = helped {
+            Ok(dump)
+        } else {
+            self.uiautomator()
+        };
+        self.record(started_at, result);
+    }
+
+    fn uiautomator(&self) -> Result<Dump, String> {
+        match self.runner.run(&[
             "-s",
             &self.serial,
             "exec-out",
@@ -151,19 +243,32 @@ impl<'a> Recorder<'a> {
             }),
             Ok(out) => Err(raw_text(&out.stdout, &out.stderr)),
             Err(e) => Err(e.to_string()),
-        };
+        }
+    }
+
+    fn record(&mut self, started_at: f64, result: Result<Dump, String>) {
         let finished_at = (self.clock)();
         match result {
             Ok(dump) => {
                 self.dump_error = None;
                 self.store.screenmap_note_package(&dump.package);
-                if self.accepts(&dump.package) {
+                let recorded = self.store.screenmap_app() == dump.package;
+                if recorded {
                     self.store.screenmap_push(Event::Snapshot {
                         time: finished_at + self.offset,
                         elements: ui::seen(&dump),
                     });
                 }
-                self.history.push_back(Shot { finished_at, dump });
+                for tap in std::mem::take(&mut self.pending) {
+                    let still = ui::resolve(&dump, tap.x, tap.y)
+                        .is_some_and(|now| now.kind == tap.element.kind && now.id == tap.element.id);
+                    self.store.screenmap_push(if still {
+                        Event::Tap { time: tap.time, element: tap.element }
+                    } else {
+                        Event::Miss { time: tap.time, x: tap.x, y: tap.y }
+                    });
+                }
+                self.history.push_back(Shot { started_at, finished_at, dump, recorded });
                 while self.history.len() > HISTORY {
                     self.history.pop_front();
                 }
@@ -178,20 +283,42 @@ impl<'a> Recorder<'a> {
             return;
         };
         self.due = Some(arrival + SETTLE_MS);
+        let previous = self.touched.replace(arrival);
         if !touch::is_tap(&touch) {
             return;
         }
-        let resolved = self
-            .history
-            .iter()
-            .rev()
-            .find(|shot| shot.finished_at <= arrival && self.accepts(&shot.dump.package))
-            .and_then(|shot| ui::resolve(&shot.dump, touch.x, touch.y));
-        if let Some(element) = resolved {
-            self.store.screenmap_push(Event::Tap {
-                time: arrival + self.offset,
-                element,
+        let Some(index) = self.history.iter().rposition(|shot| shot.finished_at <= arrival) else {
+            return;
+        };
+        let shot = &self.history[index];
+        if !self.accepts(&shot.dump.package) {
+            return;
+        }
+        let resolved = ui::resolve(&shot.dump, touch.x, touch.y);
+        if self.store.screenmap_app().is_empty() {
+            let own = resolved
+                .as_ref()
+                .is_some_and(|element| element.kind == Kind::TestId && !element.id.contains(':'));
+            if !own {
+                self.store.screenmap_note_unmapped_tap();
+                return;
+            }
+            self.store.screenmap_note_app(&shot.dump.package);
+        }
+        if !shot.recorded {
+            self.store.screenmap_push(Event::Snapshot {
+                time: shot.finished_at + self.offset,
+                elements: ui::seen(&shot.dump),
             });
+            self.history[index].recorded = true;
+        }
+        let shot = &self.history[index];
+        let time = arrival + self.offset;
+        let stale = previous.is_some_and(|at| at >= shot.started_at);
+        match resolved {
+            Some(element) if stale => self.pending.push(Pending { time, x: touch.x, y: touch.y, element }),
+            Some(element) => self.store.screenmap_push(Event::Tap { time, element }),
+            None => self.store.screenmap_push(Event::Miss { time, x: touch.x, y: touch.y }),
         }
     }
 
@@ -226,6 +353,9 @@ impl<'a> Recorder<'a> {
     }
 
     pub fn finish(&mut self) {
+        for tap in std::mem::take(&mut self.pending) {
+            self.store.screenmap_push(Event::Miss { time: tap.time, x: tap.x, y: tap.y });
+        }
         self.store.screenmap_flush();
     }
 }
@@ -296,7 +426,14 @@ fn work(
     tx: Sender<Message>,
     rx: Receiver<Message>,
 ) {
-    let mut recorder = Recorder::new(runner.as_ref(), store, &serial, host_now_ms);
+    let mut argent = ArgentHelper {
+        runner: runner.clone(),
+        serial: serial.clone(),
+        port: None,
+        rejected: Vec::new(),
+    };
+    let mut recorder =
+        Recorder::new(runner.as_ref(), store, &serial, host_now_ms).with_helper(move || argent.hierarchy());
     recorder.start();
     if !recorder.idle() && !stop.load(Ordering::SeqCst) {
         match spawn_getevent(&runner, &serial) {
@@ -536,6 +673,217 @@ mod tests {
         );
         assert_eq!(element_taps(&store, "HOME", "txt_select_title"), 1);
         assert!(element_known(&store, "HOME", "btn_select_next"));
+    }
+
+    fn unresolved(store: &Arc<AgentStore>, screen: &str) -> usize {
+        store
+            .screenmap_status(None)
+            .map
+            .screens
+            .iter()
+            .find(|s| s.name == screen)
+            .map_or(0, |s| s.unresolved.len())
+    }
+
+    #[test]
+    fn a_tap_on_nothing_identifiable_is_kept_as_unresolved() {
+        let runner = FakeRunner::new();
+        let store = store("com.app");
+        let mut recorder = ready(&runner, &store, &start_clock());
+        open_screen(&store, 1_700_000_000_500.0);
+        feed(
+            &mut recorder,
+            1_700_000_001_000.0,
+            &touch("5.000000", "00001000", "00001000", "5.050000"),
+        );
+        assert_eq!(unresolved(&store, "HOME"), 1);
+        assert_eq!(element_taps(&store, "HOME", "txt_select_title"), 0);
+    }
+
+    fn other_dump() -> String {
+        dump("com.app").replace("txt_select_title", "txt_other_title")
+    }
+
+    #[test]
+    fn a_fast_tap_is_kept_when_the_next_snapshot_still_shows_its_element() {
+        let runner = FakeRunner::new();
+        let store = store("com.app");
+        let clock = start_clock();
+        let mut recorder = ready(&runner, &store, &clock);
+        open_screen(&store, 1_700_000_000_500.0);
+        feed(&mut recorder, 1_700_000_001_000.0, &touch("5.000000", "00003fe5", "0000349d", "5.050000"));
+        feed(&mut recorder, 1_700_000_001_300.0, &touch("5.300000", "00003fe5", "0000349d", "5.350000"));
+        assert_eq!(element_taps(&store, "HOME", "txt_select_title"), 1);
+        runner.enqueue_ok(&dump("com.app"));
+        clock.set(1_700_000_002_000.0);
+        recorder.snapshot();
+        assert_eq!(element_taps(&store, "HOME", "txt_select_title"), 2);
+        assert_eq!(unresolved(&store, "HOME"), 0);
+    }
+
+    #[test]
+    fn a_fast_tap_is_unresolved_when_the_screen_changed_under_it() {
+        let runner = FakeRunner::new();
+        let store = store("com.app");
+        let clock = start_clock();
+        let mut recorder = ready(&runner, &store, &clock);
+        open_screen(&store, 1_700_000_000_500.0);
+        feed(&mut recorder, 1_700_000_001_000.0, &touch("5.000000", "00003fe5", "0000349d", "5.050000"));
+        feed(&mut recorder, 1_700_000_001_300.0, &touch("5.300000", "00003fe5", "0000349d", "5.350000"));
+        runner.enqueue_ok(&other_dump());
+        clock.set(1_700_000_002_000.0);
+        recorder.snapshot();
+        assert_eq!(element_taps(&store, "HOME", "txt_select_title"), 1);
+        assert_eq!(unresolved(&store, "HOME"), 1);
+    }
+
+    #[test]
+    fn a_fast_tap_with_no_later_snapshot_ends_unresolved() {
+        let runner = FakeRunner::new();
+        let store = store("com.app");
+        let mut recorder = ready(&runner, &store, &start_clock());
+        open_screen(&store, 1_700_000_000_500.0);
+        feed(&mut recorder, 1_700_000_001_000.0, &touch("5.000000", "00003fe5", "0000349d", "5.050000"));
+        feed(&mut recorder, 1_700_000_001_300.0, &touch("5.300000", "00003fe5", "0000349d", "5.350000"));
+        recorder.finish();
+        assert_eq!(element_taps(&store, "HOME", "txt_select_title"), 1);
+        assert_eq!(unresolved(&store, "HOME"), 1);
+    }
+
+    #[test]
+    fn a_tap_while_another_app_is_on_screen_is_ignored() {
+        let runner = FakeRunner::new();
+        let store = store("com.app");
+        let clock = start_clock();
+        let mut recorder = ready(&runner, &store, &clock);
+        open_screen(&store, 1_700_000_000_500.0);
+        runner.enqueue_ok(&dump("com.other"));
+        clock.set(1_700_000_000_800.0);
+        recorder.snapshot();
+        feed(
+            &mut recorder,
+            1_700_000_001_000.0,
+            &touch("5.000000", "00003fe5", "0000349d", "5.050000"),
+        );
+        assert_eq!(element_taps(&store, "HOME", "txt_select_title"), 0);
+        assert_eq!(unresolved(&store, "HOME"), 0);
+    }
+
+    #[test]
+    fn with_no_screen_view_a_tap_on_a_test_id_names_the_app_and_maps_provisionally() {
+        let runner = FakeRunner::new();
+        let store = store("");
+        let clock = start_clock();
+        let mut recorder = ready(&runner, &store, &clock);
+        feed(
+            &mut recorder,
+            1_700_000_001_000.0,
+            &touch("5.000000", "00003fe5", "0000349d", "5.050000"),
+        );
+        let status = store.screenmap_status(None);
+        assert_eq!(status.map.app, "com.app");
+        assert_eq!(element_taps(&store, bh_screenmap::PROVISIONAL, "txt_select_title"), 1);
+        assert_eq!(status.signal_warning, None);
+        runner.enqueue_ok(&dump("com.app"));
+        clock.set(1_700_000_002_000.0);
+        recorder.snapshot();
+        feed(
+            &mut recorder,
+            1_700_000_017_000.0,
+            &touch("21.000000", "00003fe5", "0000349d", "21.050000"),
+        );
+        let warning = store.screenmap_status(None).signal_warning.unwrap();
+        assert!(warning.contains("or under \"(no screen view)\""), "{warning}");
+    }
+
+    #[test]
+    fn the_tap_that_names_the_app_keeps_its_snapshot_for_recognition() {
+        let runner = FakeRunner::new();
+        let store = store("");
+        let mut recorder = ready(&runner, &store, &start_clock());
+        feed(
+            &mut recorder,
+            1_700_000_001_000.0,
+            &touch("5.000000", "00003fe5", "0000349d", "5.050000"),
+        );
+        assert!(element_known(&store, bh_screenmap::PROVISIONAL, "btn_select_next"));
+    }
+
+    #[test]
+    fn a_snapshot_taken_before_the_app_was_known_is_kept_once_a_tap_uses_it() {
+        let runner = FakeRunner::new();
+        let store = Arc::new(AgentStore::new(AgentLimits::default()));
+        store.screenmap_begin("emulator-5554", None);
+        let mut recorder = ready(&runner, &store, &start_clock());
+        store.screenmap_note_app("com.app");
+        feed(
+            &mut recorder,
+            1_700_000_001_000.0,
+            &touch("5.000000", "00001000", "00001000", "5.050000"),
+        );
+        assert!(element_known(&store, bh_screenmap::PROVISIONAL, "btn_select_next"));
+    }
+
+    #[test]
+    fn snapshots_come_from_the_argent_helper_when_it_answers() {
+        let runner = FakeRunner::new();
+        runner.enqueue_ok(PROBE);
+        runner.enqueue_ok("1700000000500\n");
+        let store = store("com.app");
+        let helper_dump = format!(
+            "<hierarchy><node package=\"com.android.systemui\" bounds=\"[0,0][1280,140]\" clickable=\"false\" text=\"\" resource-id=\"\" content-desc=\"\" />{}</hierarchy>",
+            dump("com.app").split("<hierarchy rotation=\"0\">").nth(1).unwrap().split("</hierarchy>").next().unwrap()
+        );
+        let mut recorder = Recorder::new(&runner, store.clone(), "emulator-5554", || 1_700_000_000_000.0)
+            .with_helper(move || Some(helper_dump.clone()));
+        recorder.start();
+        assert_eq!(runner.calls.lock().unwrap().len(), 2);
+        open_screen(&store, 1_700_000_000_500.0);
+        feed(
+            &mut recorder,
+            1_700_000_001_000.0,
+            &touch("5.000000", "00003fe5", "0000349d", "5.050000"),
+        );
+        assert_eq!(element_taps(&store, "HOME", "txt_select_title"), 1);
+        assert_eq!(store.screenmap_status(None).tap_error, None);
+    }
+
+    #[test]
+    fn forwarded_ports_are_read_for_the_device_only() {
+        let list = "emulator-5554 tcp:55090 tcp:33381\nemulator-5556 tcp:6000 tcp:7000\nemulator-5554 localabstract:x tcp:1\n";
+        assert_eq!(forwarded_ports(list, "emulator-5554"), [55090]);
+    }
+
+    #[test]
+    fn with_no_screen_view_and_no_app_other_taps_are_counted_and_reported() {
+        let runner = FakeRunner::new();
+        let store = store("");
+        let mut recorder = ready(&runner, &store, &start_clock());
+        for _ in 0..5 {
+            feed(
+                &mut recorder,
+                1_700_000_001_000.0,
+                &touch("5.000000", "00001000", "00001000", "5.050000"),
+            );
+        }
+        let status = store.screenmap_status(None);
+        assert!(status.map.screens.is_empty());
+        let warning = status.signal_warning.unwrap();
+        assert!(warning.contains("the app is unknown, so 5 taps were not mapped"), "{warning}");
+    }
+
+    #[test]
+    fn no_warning_once_a_screen_view_arrived() {
+        let runner = FakeRunner::new();
+        let store = store("com.app");
+        let mut recorder = ready(&runner, &store, &start_clock());
+        open_screen(&store, 1_700_000_000_500.0);
+        feed(
+            &mut recorder,
+            1_700_000_001_000.0,
+            &touch("5.000000", "00003fe5", "0000349d", "5.050000"),
+        );
+        assert_eq!(store.screenmap_status(None).signal_warning, None);
     }
 
     #[test]

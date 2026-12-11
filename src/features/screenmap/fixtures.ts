@@ -47,4 +47,5 @@ export const status: ScreenMapStatus = {
   live: false,
   sessionStartedAt: null,
   tapError: null,
+  signalWarning: null,
 };

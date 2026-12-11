@@ -144,6 +144,7 @@ export function AppMap({ app, onBack }: { app: string; onBack: () => void }) {
       {query.error != null && <ErrorBox message={qError(query.error) ?? ""} className="m-2" />}
       {status?.projectError != null && <ErrorBox message={status.projectError} className="m-2" />}
       {status?.tapError != null && <ErrorBox message={status.tapError} className="m-2" />}
+      {status?.signalWarning != null && <ErrorBox message={status.signalWarning} className="m-2" />}
       {map == null || screens.length === 0 ? (
         <EmptyState
           icon={<Waypoints size={18} />}

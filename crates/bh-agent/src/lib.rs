@@ -1,5 +1,6 @@
 pub mod format;
 pub mod http;
+pub mod lab;
 pub mod store;
 pub mod tools;
 

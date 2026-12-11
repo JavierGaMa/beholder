@@ -168,6 +168,8 @@ fn now_ms() -> u64 {
 
 type ScreenmapOptions = Box<dyn Fn() -> bh_screenmap::Options + Send + Sync>;
 type RequestHook = Box<dyn Fn(&bh_core::types::HttpRequest) + Send + Sync>;
+type LabDir = Box<dyn Fn() -> Option<PathBuf> + Send + Sync>;
+type DbPuller = Box<dyn Fn(&str, &str, Option<&str>) -> Result<Value, String> + Send + Sync>;
 
 const SOURCE_TTL: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -190,6 +192,7 @@ pub struct ScreenMapStatus {
     pub live: bool,
     pub session_started_at: Option<u64>,
     pub tap_error: Option<String>,
+    pub signal_warning: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
@@ -226,6 +229,8 @@ struct ScreenSession {
     base_loaded: bool,
     dirty: bool,
     fixed_app: Option<String>,
+    unmapped_taps: u64,
+    app_session: Option<i64>,
 }
 
 #[derive(Default)]
@@ -246,6 +251,39 @@ fn resolve_app(state: &ScreenState, configured: String, focus: Option<String>) -
         .flatten()
         .find(|app| !app.is_empty())
         .unwrap_or_default()
+}
+
+const WARNING_TAPS: usize = 5;
+const WARNING_SPAN_MS: f64 = 15_000.0;
+
+fn signal_warning(session: &ScreenSession, app: &str) -> Option<String> {
+    use bh_screenmap::Event;
+    if session.events.iter().any(|event| matches!(event, Event::Screen { .. })) {
+        return None;
+    }
+    let check = "check signal_host, signal_path and type_value under [screenmap] in config.toml";
+    if app.is_empty() && session.unmapped_taps >= WARNING_TAPS as u64 {
+        return Some(format!(
+            "No screen views arrived since the capture started and the app is unknown, so {} taps were not mapped. Set app under [screenmap] in config.toml, and {check}",
+            session.unmapped_taps
+        ));
+    }
+    let taps: Vec<f64> = session
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            Event::Tap { time, .. } | Event::Miss { time, .. } => Some(*time),
+            _ => None,
+        })
+        .collect();
+    let span = taps.iter().cloned().fold(f64::NAN, f64::max) - taps.iter().cloned().fold(f64::NAN, f64::min);
+    let settled = taps.len() >= WARNING_TAPS || span >= WARNING_SPAN_MS;
+    settled.then(|| {
+        format!(
+            "No screen views arrived since the capture started. Taps go to the screen recognized from its elements, or under \"{}\". To name the screens, {check}",
+            bh_screenmap::PROVISIONAL
+        )
+    })
 }
 
 fn trim_events(events: &mut Vec<bh_screenmap::Event>) {
@@ -291,7 +329,7 @@ fn live_map(session: &ScreenSession, app: &str) -> bh_screenmap::ScreenMap {
         ended_at: now_ms(),
         device: session.device.clone(),
     };
-    let observed = bh_screenmap::observe(&session.events, app, &info);
+    let observed = bh_screenmap::observe_known(&session.events, app, &info, session.base.as_ref());
     let base = session.base.clone().unwrap_or_else(|| empty_map(app));
     bh_screenmap::add(base, observed)
 }
@@ -299,6 +337,9 @@ fn live_map(session: &ScreenSession, app: &str) -> bh_screenmap::ScreenMap {
 pub struct AgentStore {
     screenmap_options: Mutex<ScreenmapOptions>,
     request_hook: Mutex<Option<RequestHook>>,
+    db_puller: Mutex<Option<DbPuller>>,
+    lab_dir: Mutex<Option<LabDir>>,
+    lab_running: Mutex<Option<Value>>,
     screenmap_source: Mutex<Option<SourceRead>>,
     screenmap_dir: Mutex<Option<PathBuf>>,
     screenmap_state: Mutex<ScreenState>,
@@ -319,6 +360,9 @@ impl AgentStore {
         AgentStore {
             screenmap_options: Mutex::new(Box::new(bh_screenmap::Options::default)),
             request_hook: Mutex::new(None),
+            db_puller: Mutex::new(None),
+            lab_dir: Mutex::new(None),
+            lab_running: Mutex::new(None),
             screenmap_source: Mutex::new(None),
             screenmap_dir: Mutex::new(None),
             screenmap_state: Mutex::new(ScreenState::default()),
@@ -346,6 +390,61 @@ impl AgentStore {
         *self.request_hook.lock().unwrap() = Some(Box::new(hook));
     }
 
+    pub fn set_lab_dir(&self, dir: impl Fn() -> Option<PathBuf> + Send + Sync + 'static) {
+        *self.lab_dir.lock().unwrap() = Some(Box::new(dir));
+    }
+
+    pub fn lab_path(&self) -> Option<PathBuf> {
+        self.lab_dir.lock().unwrap().as_ref().and_then(|dir| dir())
+    }
+
+    pub fn lab(&self) -> Option<Value> {
+        let mut lab = crate::lab::read(&self.lab_path()?);
+        lab["running"] = self.lab_running.lock().unwrap().clone().unwrap_or(Value::Null);
+        Some(lab)
+    }
+
+    pub fn try_start_lab_run(&self, running: Value) -> bool {
+        let mut slot = self.lab_running.lock().unwrap();
+        if slot.as_ref().is_some_and(|r| r["done"] != true) {
+            return false;
+        }
+        *slot = Some(running);
+        true
+    }
+
+    pub fn update_lab_run(&self, update: impl FnOnce(&mut Value)) {
+        if let Some(running) = self.lab_running.lock().unwrap().as_mut() {
+            update(running);
+        }
+    }
+
+    pub fn finish_lab_run(&self) {
+        let mut slot = self.lab_running.lock().unwrap();
+        match slot.as_mut() {
+            Some(run) if !run["error"].is_null() => run["done"] = Value::Bool(true),
+            _ => *slot = None,
+        }
+    }
+
+    pub fn set_db_puller(
+        &self,
+        puller: impl Fn(&str, &str, Option<&str>) -> Result<Value, String> + Send + Sync + 'static,
+    ) {
+        *self.db_puller.lock().unwrap() = Some(Box::new(puller));
+    }
+
+    pub fn pull_database(&self, serial: &str, pkg: &str, db: Option<&str>) -> Result<Value, String> {
+        let guard = self.db_puller.lock().unwrap();
+        let puller = guard.as_ref().ok_or("database pulls are not available in this build")?;
+        let result = puller(serial, pkg, db)?;
+        if let (Some(db), Some(path)) = (db, result.get("local_path").and_then(Value::as_str)) {
+            drop(guard);
+            self.register_database(serial, pkg, db, path);
+        }
+        Ok(result)
+    }
+
     pub fn set_screenmap_dir(&self, dir: PathBuf) {
         *self.screenmap_dir.lock().unwrap() = Some(dir);
     }
@@ -368,6 +467,8 @@ impl AgentStore {
             base_loaded: false,
             dirty: false,
             fixed_app: None,
+            unmapped_taps: 0,
+            app_session: None,
         });
         state.noted = None;
         state.tap_error = None;
@@ -396,6 +497,19 @@ impl AgentStore {
         });
         if in_app && !package.is_empty() {
             state.noted = Some(package.to_string());
+        }
+    }
+
+    pub fn screenmap_note_app(&self, package: &str) {
+        let mut state = self.screenmap_state.lock().unwrap();
+        if state.session.is_some() && !package.is_empty() {
+            state.noted = Some(package.to_string());
+        }
+    }
+
+    pub fn screenmap_note_unmapped_tap(&self) {
+        if let Some(session) = self.screenmap_state.lock().unwrap().session.as_mut() {
+            session.unmapped_taps += 1;
         }
     }
 
@@ -454,6 +568,7 @@ impl AgentStore {
         let live_app = state.session.is_some().then(|| current.clone());
         let (tap_error, session_started_at) =
             (state.tap_error.clone(), state.session.as_ref().map(|s| s.id));
+        let warning = state.session.as_ref().and_then(|session| signal_warning(session, &current));
         let target = match app {
             Some(app) => app.to_string(),
             None => match &live_app {
@@ -499,6 +614,7 @@ impl AgentStore {
             live: is_live,
             session_started_at: session_started_at.filter(|_| is_live),
             tap_error: tap_error.filter(|_| is_live),
+            signal_warning: warning.filter(|_| is_live),
         }
     }
 
@@ -775,8 +891,17 @@ impl AgentStore {
         if self.screenmap_state.lock().unwrap().session.is_none() {
             return;
         }
-        let rule = (self.screenmap_options.lock().unwrap())().rule;
-        for (time, name) in bh_screenmap::signals(request, &rule) {
+        let options = (self.screenmap_options.lock().unwrap())();
+        for (time, id) in bh_screenmap::app_sessions(request, &options.rule) {
+            let mut state = self.screenmap_state.lock().unwrap();
+            let Some(session) = state.session.as_mut() else { return };
+            let previous = session.app_session.replace(id);
+            if previous.is_some_and(|previous| previous != id) {
+                session.events.push(bh_screenmap::Event::Restart { time });
+                session.dirty = true;
+            }
+        }
+        for (time, name) in bh_screenmap::kept(bh_screenmap::signals(request, &options.rule), &options.ignore) {
             self.screenmap_push(bh_screenmap::Event::Screen { time, name });
         }
     }
@@ -1150,6 +1275,37 @@ mod tests {
         assert_eq!(status.map.transitions.len(), 1);
         assert_eq!(status.map.sessions[0].device, "emulator-5554");
         assert!(status.steps.contains_key("CART"));
+    }
+
+    fn in_session(event: TrafficEvent, session: u64) -> TrafficEvent {
+        let TrafficEvent::ExchangeStarted { id, mut request } = event else { unreachable!() };
+        let text = request.body.as_ref().unwrap().text.replace(r#""time":"#, &format!(r#""session_id":{session},"time":"#));
+        request.body = Some(BodyCapture::from_bytes(text.as_bytes(), None, 4096));
+        TrafficEvent::ExchangeStarted { id, request }
+    }
+
+    #[test]
+    fn a_new_app_session_id_breaks_the_transition() {
+        let s = named("com.app");
+        s.screenmap_begin("emulator-5554", None);
+        s.ingest_traffic(&in_session(signal(1, "HOME", 1000.0), 1));
+        s.ingest_traffic(&in_session(signal(2, "CART", 2000.0), 1));
+        s.ingest_traffic(&in_session(signal(3, "SPLASH", 3000.0), 2));
+        let status = s.screenmap_status(None);
+        let pairs: Vec<_> = status.map.transitions.iter().map(|t| (t.from.as_str(), t.to.as_str())).collect();
+        assert_eq!(pairs, [("HOME", "CART")]);
+        assert_eq!(visits(&status.map, "SPLASH"), 1);
+    }
+
+    #[test]
+    fn the_missing_signal_warning_waits_for_several_taps() {
+        let s = named("com.app");
+        s.screenmap_begin("emulator-5554", None);
+        let tap = |time: f64| bh_screenmap::Event::Tap { time, element: element("go") };
+        s.screenmap_push(tap(1000.0));
+        assert_eq!(s.screenmap_status(None).signal_warning, None);
+        s.screenmap_push(tap(17_000.0));
+        assert!(s.screenmap_status(None).signal_warning.unwrap().contains("No screen views arrived"));
     }
 
     #[test]

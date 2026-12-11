@@ -36,6 +36,7 @@ pub struct SignalRule {
     pub type_value: String,
     pub name_field: String,
     pub time_field: String,
+    pub session_field: String,
 }
 
 impl Default for SignalRule {
@@ -48,6 +49,7 @@ impl Default for SignalRule {
             type_value: "screen_viewed".into(),
             name_field: "event_properties.title".into(),
             time_field: "time".into(),
+            session_field: "session_id".into(),
         }
     }
 }
@@ -59,6 +61,7 @@ pub struct Options {
     pub project: Option<String>,
     pub hosts: Vec<String>,
     pub taps: bool,
+    pub ignore: Vec<String>,
     #[serde(flatten)]
     pub rule: SignalRule,
 }
@@ -70,6 +73,7 @@ impl Default for Options {
             project: None,
             hosts: Vec::new(),
             taps: true,
+            ignore: Vec::new(),
             rule: SignalRule::default(),
         }
     }
@@ -95,6 +99,8 @@ pub struct Screen {
     pub first_seen: u64,
     pub last_seen: u64,
     pub elements: Vec<Element>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unresolved: Vec<[f32; 2]>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -136,23 +142,30 @@ pub struct Session {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
+    Restart { time: f64 },
     Screen { time: f64, name: String },
     Tap { time: f64, element: Seen },
+    Miss { time: f64, x: f32, y: f32 },
     Snapshot { time: f64, elements: Vec<Seen> },
 }
 
 impl Event {
     fn time(&self) -> f64 {
         match self {
-            Event::Screen { time, .. } | Event::Tap { time, .. } | Event::Snapshot { time, .. } => *time,
+            Event::Restart { time }
+            | Event::Screen { time, .. }
+            | Event::Tap { time, .. }
+            | Event::Miss { time, .. }
+            | Event::Snapshot { time, .. } => *time,
         }
     }
 
     fn rank(&self) -> u8 {
         match self {
-            Event::Screen { .. } => 0,
-            Event::Snapshot { .. } => 1,
-            Event::Tap { .. } => 2,
+            Event::Restart { .. } => 0,
+            Event::Screen { .. } => 1,
+            Event::Snapshot { .. } => 2,
+            Event::Tap { .. } | Event::Miss { .. } => 3,
         }
     }
 }
@@ -174,6 +187,8 @@ const VERSION: u32 = 2;
 const SUFFIX: &str = ".screenmap.json";
 const VIA_WINDOW_MS: f64 = 10_000.0;
 const GAP_MS: f64 = 60_000.0;
+const UNRESOLVED_CAP: usize = 20;
+pub const PROVISIONAL: &str = "(no screen view)";
 
 #[derive(Debug, Error)]
 pub enum SaveError {
@@ -197,6 +212,24 @@ struct ScreenEntry {
     first_seen: u64,
     last_seen: u64,
     elements: BTreeMap<(Kind, String), ElementEntry>,
+    unresolved: Vec<[f32; 2]>,
+}
+
+impl ScreenEntry {
+    fn note(&mut self, elements: &[Seen]) {
+        for element in elements {
+            let held = self.elements.entry((element.kind, element.id.clone())).or_default();
+            held.bounds = Some(element.bounds);
+        }
+    }
+
+    fn miss(&mut self, point: [f32; 2]) {
+        if !self.unresolved.contains(&point) {
+            self.unresolved.push(point);
+        }
+        let excess = self.unresolved.len().saturating_sub(UNRESOLVED_CAP);
+        self.unresolved.drain(..excess);
+    }
 }
 
 #[derive(Default)]
@@ -244,6 +277,9 @@ impl Accumulator {
                 held.taps = combine(sum, held.taps, element.taps);
                 held.bounds = element.bounds.or(held.bounds);
             }
+            for point in screen.unresolved {
+                entry.miss(point);
+            }
         }
         for transition in map.transitions {
             let entry = self.transitions.entry((transition.from, transition.to)).or_default();
@@ -272,8 +308,10 @@ impl Accumulator {
                 elements: entry
                     .elements
                     .into_iter()
+                    .filter(|((kind, _), element)| element.taps > 0 || *kind == Kind::TestId)
                     .map(|((kind, id), element)| Element { id, kind, taps: element.taps, bounds: element.bounds })
                     .collect(),
+                unresolved: entry.unresolved,
             })
             .collect();
         let transitions = self
@@ -306,6 +344,10 @@ fn lookup<'a>(value: &'a Value, dotted: &str) -> Option<&'a Value> {
     dotted.split('.').try_fold(value, |value, key| value.get(key))
 }
 
+pub fn kept(signals: Vec<(f64, String)>, ignore: &[String]) -> Vec<(f64, String)> {
+    signals.into_iter().filter(|(_, name)| !ignore.iter().any(|ignored| ignored.trim() == name)).collect()
+}
+
 pub fn signals(request: &HttpRequest, rule: &SignalRule) -> Vec<(f64, String)> {
     let mut signals = Vec::new();
     if !is_signal(request, rule) {
@@ -329,6 +371,70 @@ pub fn signals(request: &HttpRequest, rule: &SignalRule) -> Vec<(f64, String)> {
     signals
 }
 
+pub fn app_sessions(request: &HttpRequest, rule: &SignalRule) -> Vec<(f64, i64)> {
+    if !is_signal(request, rule) {
+        return Vec::new();
+    }
+    let Some(body) = request.body.as_ref() else { return Vec::new() };
+    let Ok(body) = serde_json::from_str::<Value>(&body.text) else { return Vec::new() };
+    let Some(items) = lookup(&body, &rule.events).and_then(Value::as_array) else { return Vec::new() };
+    let mut sessions: Vec<(f64, i64)> = items
+        .iter()
+        .filter_map(|item| {
+            let time = lookup(item, &rule.time_field).and_then(Value::as_f64)?;
+            let session = lookup(item, &rule.session_field).and_then(Value::as_i64)?;
+            Some((time, session))
+        })
+        .collect();
+    sessions.sort_by(|a, b| a.0.total_cmp(&b.0));
+    sessions
+}
+
+const RECOGNIZE_SHARE: f32 = 0.6;
+const BELONG_SHARE: f32 = 0.5;
+
+fn own_ids(elements: &[Seen]) -> Vec<&str> {
+    elements
+        .iter()
+        .filter(|element| element.kind == Kind::TestId && !element.id.contains(':'))
+        .map(|element| element.id.as_str())
+        .collect()
+}
+
+fn belongs(map: &Accumulator, known: Option<&ScreenMap>, current: Option<&str>, elements: &[Seen]) -> bool {
+    let ids = own_ids(elements);
+    let Some(name) = current.filter(|_| ids.len() >= 2) else { return true };
+    let accumulated = map.screens.get(name);
+    let saved = known.and_then(|known| known.screens.iter().find(|screen| screen.name == name));
+    let has = |id: &str| {
+        accumulated.is_some_and(|screen| screen.elements.contains_key(&(Kind::TestId, id.to_string())))
+            || saved.is_some_and(|screen| screen.elements.iter().any(|element| element.kind == Kind::TestId && element.id == id))
+    };
+    let empty = accumulated.is_none_or(|screen| screen.elements.is_empty()) && saved.is_none_or(|screen| screen.elements.is_empty());
+    empty || ids.iter().filter(|id| has(id)).count() as f32 >= ids.len() as f32 * BELONG_SHARE
+}
+
+pub fn recognize(known: &ScreenMap, elements: &[Seen]) -> Option<String> {
+    let ids = own_ids(elements);
+    if ids.len() < 2 {
+        return None;
+    }
+    known
+        .screens
+        .iter()
+        .filter(|screen| screen.name != PROVISIONAL)
+        .map(|screen| {
+            let shared = ids
+                .iter()
+                .filter(|id| screen.elements.iter().any(|element| element.kind == Kind::TestId && element.id == **id))
+                .count();
+            (shared, screen)
+        })
+        .filter(|(shared, _)| *shared >= 2 && *shared as f32 >= ids.len() as f32 * RECOGNIZE_SHARE)
+        .max_by_key(|(shared, _)| *shared)
+        .map(|(_, screen)| screen.name.clone())
+}
+
 pub fn latest_screen(request: &HttpRequest, rule: &SignalRule) -> Option<String> {
     signals(request, rule).into_iter().max_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, name)| name)
 }
@@ -338,6 +444,14 @@ fn millis(time: f64) -> u64 {
 }
 
 pub fn observe(events: &[Event], app: &str, session: &SessionInfo) -> ScreenMap {
+    observe_known(events, app, session, None)
+}
+
+pub fn observe_known(events: &[Event], app: &str, session: &SessionInfo, known: Option<&ScreenMap>) -> ScreenMap {
+    observe_with(events, app, session, known, true)
+}
+
+fn observe_with(events: &[Event], app: &str, session: &SessionInfo, known: Option<&ScreenMap>, learn: bool) -> ScreenMap {
     let mut ordered: Vec<&Event> = events.iter().collect();
     ordered.sort_by(|a, b| a.time().total_cmp(&b.time()).then(a.rank().cmp(&b.rank())));
 
@@ -346,8 +460,50 @@ pub fn observe(events: &[Event], app: &str, session: &SessionInfo) -> ScreenMap 
     let mut last_signal = 0.0;
     let mut tapped_since_signal = false;
     let mut last_tap: Option<(f64, String)> = None;
+    let mut touched: Option<f64> = None;
+    let mut held: Vec<&[Seen]> = Vec::new();
+    let mut foreign = false;
+    let named = ordered.iter().any(|event| matches!(event, Event::Screen { .. }));
+    let first_screen = ordered.iter().position(|event| matches!(event, Event::Screen { .. })).unwrap_or(ordered.len());
+    let touched_at = ordered[..first_screen].iter().find(|event| matches!(event, Event::Tap { .. } | Event::Miss { .. }));
+    let recognized = touched_at.and_then(|first| {
+        let shown = ordered[..first_screen].iter().rev().find_map(|event| match event {
+            Event::Snapshot { time, elements } if *time <= first.time() => Some(elements),
+            _ => None,
+        })?;
+        known
+            .and_then(|known| recognize(known, shown))
+            .or_else(|| {
+                let learned = (learn && named).then(|| observe_with(events, app, session, None, false))?;
+                recognize(&learned, shown)
+            })
+            .map(|name| (first.time(), name))
+    });
+    if let Some((at, name)) = recognized {
+        map.screens.entry(name.clone()).or_default().visits += 1;
+        map.seen(&name, millis(at));
+        current = Some(name);
+    } else if let Some(first) = touched_at.filter(|_| !named) {
+        let last = ordered.last().map_or(first.time(), |event| event.time());
+        map.screens.entry(PROVISIONAL.to_string()).or_default().visits = 1;
+        map.seen(PROVISIONAL, millis(first.time()));
+        map.seen(PROVISIONAL, millis(last));
+        current = Some(PROVISIONAL.to_string());
+    }
     for event in ordered {
+        if touched.is_some_and(|at| event.time() - at > VIA_WINDOW_MS) {
+            touched = None;
+            settle(&mut map, current.as_deref(), &mut held);
+        }
         match event {
+            Event::Restart { .. } => {
+                settle(&mut map, current.as_deref(), &mut held);
+                foreign = false;
+                current = None;
+                last_tap = None;
+                touched = None;
+                tapped_since_signal = false;
+            }
             Event::Screen { time, name } => {
                 if current.as_deref() != Some(name.as_str()) {
                     map.screens.entry(name.clone()).or_default().visits += 1;
@@ -362,28 +518,72 @@ pub fn observe(events: &[Event], app: &str, session: &SessionInfo) -> ScreenMap 
                     }
                     current = Some(name.clone());
                     last_tap = None;
+                    touched = None;
+                    foreign = false;
+                    settle(&mut map, current.as_deref(), &mut held);
                 }
                 map.seen(name, millis(*time));
                 last_signal = *time;
                 tapped_since_signal = false;
             }
             Event::Tap { time, element } => {
-                let Some(screen) = current.as_ref().and_then(|name| map.screens.get_mut(name)) else { continue };
-                let held = screen.elements.entry((element.kind, element.id.clone())).or_default();
-                held.taps += 1;
-                held.bounds = Some(element.bounds);
+                settle(&mut map, current.as_deref(), &mut held);
                 last_tap = Some((*time, element.id.clone()));
                 tapped_since_signal = true;
-            }
-            Event::Snapshot { elements, .. } => {
-                let Some(screen) = current.as_ref().and_then(|name| map.screens.get_mut(name)) else { continue };
-                for element in elements {
-                    let held = screen.elements.entry((element.kind, element.id.clone())).or_default();
-                    held.bounds = Some(element.bounds);
+                touched = Some(*time);
+                if foreign {
+                    continue;
                 }
+                let Some(screen) = current.as_ref().and_then(|name| map.screens.get_mut(name)) else { continue };
+                let entry = screen.elements.entry((element.kind, element.id.clone())).or_default();
+                entry.taps += 1;
+                entry.bounds = Some(element.bounds);
+            }
+            Event::Miss { time, x, y } => {
+                settle(&mut map, current.as_deref(), &mut held);
+                last_tap = None;
+                tapped_since_signal = true;
+                touched = Some(*time);
+                if foreign {
+                    continue;
+                }
+                let Some(screen) = current.as_ref().and_then(|name| map.screens.get_mut(name)) else { continue };
+                screen.miss([*x, *y]);
+            }
+            Event::Snapshot { time, elements } => {
+                if belongs(&map, known, current.as_deref(), elements) {
+                    foreign = false;
+                    held.push(elements);
+                    if touched.is_none() {
+                        settle(&mut map, current.as_deref(), &mut held);
+                    }
+                    continue;
+                }
+                let Some(name) = known.and_then(|known| recognize(known, elements)).filter(|name| current.as_ref() != Some(name)) else {
+                    foreign = true;
+                    continue;
+                };
+                settle(&mut map, current.as_deref(), &mut held);
+                map.screens.entry(name.clone()).or_default().visits += 1;
+                if let Some(from) = &current {
+                    let transition = map.transitions.entry((from.clone(), name.clone())).or_default();
+                    transition.count += 1;
+                    if let Some((_, element)) = last_tap.as_ref().filter(|(at, _)| time - at <= VIA_WINDOW_MS) {
+                        *transition.via.entry(element.clone()).or_default() += 1;
+                    }
+                }
+                map.seen(&name, millis(*time));
+                if let Some(screen) = map.screens.get_mut(&name) {
+                    screen.note(elements);
+                }
+                current = Some(name);
+                last_tap = None;
+                touched = None;
+                foreign = false;
             }
         }
     }
+    settle(&mut map, current.as_deref(), &mut held);
 
     let new_screens = map.screens.values().filter(|s| s.visits > 0).count() as u64;
     let new_taps = map.screens.values().flat_map(|s| s.elements.values()).filter(|e| e.taps > 0).count() as u64;
@@ -399,6 +599,15 @@ pub fn observe(events: &[Event], app: &str, session: &SessionInfo) -> ScreenMap 
         },
     );
     map.finish(app.to_string(), session.ended_at)
+}
+
+fn settle(map: &mut Accumulator, current: Option<&str>, held: &mut Vec<&[Seen]>) {
+    let mut screen = current.and_then(|name| map.screens.get_mut(name));
+    for elements in held.drain(..) {
+        if let Some(screen) = screen.as_deref_mut() {
+            screen.note(elements);
+        }
+    }
 }
 
 fn is_new_screen(base: &ScreenMap, screen: &Screen) -> bool {
