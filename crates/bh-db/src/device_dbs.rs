@@ -102,7 +102,7 @@ fn group_databases(entries: Vec<(String, u64)>) -> Vec<DbFile> {
     for (name, size) in entries {
         if let Some(base) = name.strip_suffix("-wal") {
             wal_bases.push(base.to_string());
-        } else if name.ends_with("-shm") {
+        } else if name.ends_with("-shm") || name.ends_with("-journal") {
             continue;
         } else {
             files.insert(
@@ -603,7 +603,7 @@ mod tests {
     use super::*;
     use bh_device::FakeRunner;
 
-    const LS_OUTPUT: &str = "total 8\n-rw-rw---- 1 u0_a1 u0_a1 4096 2024-01-02 03:04 app.db\n-rw-rw---- 1 u0_a1 u0_a1 2048 2024-01-02 03:04 app.db-wal\n-rw-rw---- 1 u0_a1 u0_a1 32 2024-01-02 03:04 app.db-shm\ndrwxrwxr-x 2 u0_a1 u0_a1 4096 2024-01-02 03:04 .\nlrwxrwxrwx 1 root root 12 2024-01-02 03:04 link.db\n-rw-rw---- 1 u0_a1 u0_a1 8192 2024-01-02 03:04 other.db\n";
+    const LS_OUTPUT: &str = "total 8\n-rw-rw---- 1 u0_a1 u0_a1 4096 2024-01-02 03:04 app.db\n-rw-rw---- 1 u0_a1 u0_a1 2048 2024-01-02 03:04 app.db-wal\n-rw-rw---- 1 u0_a1 u0_a1 32 2024-01-02 03:04 app.db-shm\ndrwxrwxr-x 2 u0_a1 u0_a1 4096 2024-01-02 03:04 .\nlrwxrwxrwx 1 root root 12 2024-01-02 03:04 link.db\n-rw-rw---- 1 u0_a1 u0_a1 8192 2024-01-02 03:04 other.db\n-rw-rw---- 1 u0_a1 u0_a1 0 2024-01-02 03:04 other.db-journal\n";
 
     #[test]
     fn parses_regular_files_groups_wal_and_skips_junk() {
