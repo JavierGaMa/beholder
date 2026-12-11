@@ -14,6 +14,7 @@ import {
   Waves,
   Waypoints,
   FlaskConical,
+  ListTree,
   X,
 } from "lucide-react";
 import { useTraffic, type MetroStatus, type View } from "./store/traffic";
@@ -48,6 +49,7 @@ import { rememberActiveSection } from "./features/settings/sections";
 import { ConsoleView } from "./features/console/ConsoleView";
 import { ScreenMapView } from "./features/screenmap/ScreenMapView";
 import { LabView } from "./features/lab/LabView";
+import { UiTreeView } from "./features/uitree/UiTreeView";
 import { OnboardingPanel } from "./features/emulators/OnboardingPanel";
 import { SetupView } from "./features/setup/SetupView";
 import { DeviceWizard } from "./features/devices/DeviceWizard";
@@ -89,6 +91,7 @@ const NAV_GROUPS: { label: string; items: { id: View; label: string; icon: typeo
     items: [
       { id: "screenmap", label: "Screen map", icon: Waypoints },
       { id: "lab", label: "Lab", icon: FlaskConical },
+      { id: "uitree", label: "UI tree", icon: ListTree },
     ],
   },
 ];
@@ -378,6 +381,7 @@ export default function App() {
             {activeView === "console" && <ConsoleView />}
             {activeView === "screenmap" && <ScreenMapView />}
             {activeView === "lab" && <LabView />}
+            {activeView === "uitree" && <UiTreeView />}
           </div>
 
           {settingsOpen && (

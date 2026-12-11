@@ -20,7 +20,8 @@ export type View =
   | "console"
   | "database"
   | "screenmap"
-  | "lab";
+  | "lab"
+  | "uitree";
 
 export interface MetroStatus {
   detected: boolean;
