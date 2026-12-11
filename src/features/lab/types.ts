@@ -21,6 +21,7 @@ export interface LabRun {
   device?: string;
   steps?: LabStep[];
   vars?: Record<string, string>;
+  guard?: string[];
 }
 
 export interface LabRow {
@@ -40,6 +41,7 @@ export interface LabRunOptions {
 export interface LabMatrix {
   file: string;
   test: string;
+  environment?: string;
   app?: string;
   prerequisite?: string;
   rows?: LabRow[];
@@ -57,6 +59,7 @@ export interface LabTest {
   last: LabRun | null;
   vars?: LabVar[];
   app?: string | null;
+  steps?: number;
 }
 
 export interface LabRunning {
@@ -72,12 +75,67 @@ export interface LabRunning {
   startedAt: number;
   error?: string;
   done?: boolean;
+  suite?: string | null;
+  index?: number;
+  total?: number;
+  results?: { scenario: string; row: string; ok: boolean; error: string | null }[];
+  warnings?: string[];
+  update?: string | null;
+}
+
+export interface LabGuardRequest {
+  method: string;
+  path: string;
+  host?: string;
+}
+
+export interface LabSuite {
+  file: string;
+  scenarios: string[];
+}
+
+export interface LabEnvironment {
+  routes?: string[];
+  file: string;
+  app: string;
+  apk?: string;
+  avd?: string;
+  role?: string;
+  vars?: Record<string, string>;
+  sign_in?: string;
+  clear_data?: boolean;
+  grant?: string[];
+  sync_clock?: boolean;
+  capture?: boolean;
+  wait_updates?: boolean;
+  secrets?: string[];
+  guard?: { allow_writes?: boolean; requests?: LabGuardRequest[] };
+  secretsNeeded?: string[];
+}
+
+export interface LabReadyCheck {
+  id: string;
+  title: string;
+  ok: boolean;
+  detail: string;
+}
+
+export interface LabArgent {
+  found: boolean;
+  ok: boolean;
+  version: string | null;
+  minimum: string;
+  command: string;
+  output: string;
 }
 
 export interface Lab {
   dir: string;
   tests: LabTest[];
   matrices: LabMatrix[];
+  environments?: LabEnvironment[];
+  suites?: LabSuite[];
+  secretsSet?: string[];
   problems: { file: string; error: string }[];
   running: LabRunning | null;
 }

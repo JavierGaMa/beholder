@@ -29,6 +29,7 @@ import { useShortcuts } from "../shortcuts/store";
 import { useRoutes } from "../routes/store";
 import { useConnect } from "../routes/connectStore";
 import { useDeviceWizard } from "../devices/store";
+import { useLabSetup } from "../lab/setupStore";
 import { toast } from "../../components/ui/toast";
 import { fuzzyScore } from "./fuzzy";
 
@@ -150,6 +151,17 @@ export function buildPaletteCommands(handlers: PaletteHandlers): PaletteCommand[
         useTraffic.getState().setSettingsOpen(false);
         useTraffic.getState().setActiveView("routes");
         useConnect.getState().openTeammate();
+      },
+    },
+    {
+      id: "lab-setup",
+      label: "Set up Lab",
+      section: "Actions",
+      icon: FlaskConical,
+      run: () => {
+        useTraffic.getState().setSettingsOpen(false);
+        useTraffic.getState().setActiveView("lab");
+        useLabSetup.getState().show();
       },
     },
     {

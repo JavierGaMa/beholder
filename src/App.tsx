@@ -186,6 +186,7 @@ export default function App() {
     let disposeMetro: (() => void) | undefined;
     let disposeAgent: (() => void) | undefined;
     let disposeShare: (() => void) | undefined;
+    let disposeLabCapture: (() => void) | undefined;
     let stopMockFn: (() => void) | undefined;
     listenTraffic((events) => ingest(events as never)).then((un) => {
       dispose = un;
@@ -223,6 +224,11 @@ export default function App() {
         }).then((un) => {
           disposeAgent = un;
         });
+        listen<{ serial: string; port: number }>("lab-capture-started", (e) => {
+          useTraffic.getState().setCapture(true, e.payload.port);
+        }).then((un) => {
+          disposeLabCapture = un;
+        });
       });
     }
     return () => {
@@ -233,6 +239,7 @@ export default function App() {
       disposeMetro?.();
       disposeAgent?.();
       disposeShare?.();
+      disposeLabCapture?.();
       stopMockFn?.();
     };
   }, [ingest]);

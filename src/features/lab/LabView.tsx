@@ -1,7 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import clsx from "clsx";
-import { ExternalLink, FileText, FlaskConical, FolderOpen, Play, Plus, Square, Trash2 } from "lucide-react";
+import { Copy, ExternalLink, FileText, FlaskConical, FolderOpen, Layers, Play, Plus, ShieldX, Square, Trash2, Wand2 } from "lucide-react";
 import { Button } from "../../components/ui/Button";
 import { ErrorBox } from "../../components/ui/ErrorBox";
 import { EmptyState } from "../../components/ui/primitives";
@@ -10,12 +10,19 @@ import { invoke, pickFolder } from "../../lib/tauri";
 import { qError } from "../../lib/query";
 import { useLab, useLabCommand, useRunLab, useStopLab } from "../../queries/lab";
 import { useTraffic } from "../../store/traffic";
-import { ConfirmDialog, NewMatrixDialog, NewTestDialog } from "./LabDialogs";
+import { ConfirmDialog, NewEnvironmentDialog, NewMatrixDialog, NewSuiteDialog, NewTestDialog } from "./LabDialogs";
+import { SuitePanel, suiteName, suiteSummary } from "./SuitePanel";
+import { RunInCard } from "./RunInCard";
+import { EnvironmentPanel } from "./EnvironmentPanel";
+import { LabSetup } from "./LabSetup";
+import { useLabSession, useLabSetup, useRunEnvironment } from "./setupStore";
+import { environmentTitle, fromRecipe, missingSecrets, overrides, recordPrompt, stored, toRecipe } from "./environment";
 import { RowsTable } from "./RowsTable";
 import { resolveApk, RunRecipe, useRemoteBuilds } from "./RunSettings";
 import {
   failedStep,
   groupTests,
+  testLabel,
   isRunActive,
   lastRunOf,
   matrixName,
@@ -25,7 +32,7 @@ import {
   testState,
   type RowState,
 } from "./summary";
-import type { Lab, LabMatrix, LabRow, LabRun, LabRunOptions, LabRunning, LabStep, LabTest } from "./types";
+import type { Lab, LabEnvironment, LabMatrix, LabRow, LabRun, LabRunOptions, LabRunning, LabStep, LabTest } from "./types";
 
 const STATE_DOT: Record<RowState, string> = {
   pass: "bg-ok",
@@ -35,11 +42,13 @@ const STATE_DOT: Record<RowState, string> = {
   never: "bg-line",
 };
 
-type Selection = { kind: "matrix" | "test"; id: string } | null;
+type Selection = { kind: "matrix" | "test" | "environment" | "suite"; id: string } | null;
 
 type Dialog =
   | { kind: "newMatrix"; test?: string }
+  | { kind: "newEnvironment" }
   | { kind: "newTest"; folder: string }
+  | { kind: "newSuite" }
   | { kind: "confirm"; title: string; message: string; label: string; action: () => void }
   | null;
 
@@ -137,6 +146,16 @@ function StepsCard({ title, last, empty }: { title: string; last: LabRun | null;
   const broken = failedStep(last);
   return (
     <Card title={title} hint={last ? `last run ${when(last.startedAt)}` : "not run yet"}>
+      {last?.guard?.length ? (
+        <div className="mx-3.5 mt-3 rounded-[8px] bg-warn/10 px-3 py-2 text-[12px] text-warn ring-1 ring-warn/30" role="alert">
+          {last.guard.map((line) => (
+            <div key={line} className="flex items-center gap-1.5 font-semibold">
+              <ShieldX size={13} /> Blocked by guard: <span className="font-mono">{line}</span>
+            </div>
+          ))}
+          <div className="mt-0.5">These requests never left this Mac. Use a route for them, or let blocked requests through in the environment.</div>
+        </div>
+      ) : null}
       {last?.steps?.length ? (
         <div className="flex gap-4 pr-3.5">
           <div className="min-w-0 flex-1">
@@ -209,14 +228,15 @@ function RunBar({ running }: { running: LabRunning | null }) {
       </div>
     );
   }
-  const position = running.queue.indexOf(running.row) + 1;
+  const total = running.total ?? running.queue.length + 1;
+  const position = (running.index ?? 0) + 1;
   return (
     <div className="mb-4 flex items-center gap-3 rounded-[10px] bg-accent/[0.08] px-3.5 py-2.5 text-[12px] ring-1 ring-accent/40" role="status">
       <span className="h-2 w-2 rounded-full bg-accent live-pulse" aria-hidden="true" />
       <span className="font-semibold">{running.phase ?? "Running"}</span>
       <span className="min-w-0 flex-1 truncate text-muted">
         {what}
-        {running.queue.length > 1 && ` (${position} of ${running.queue.length})`}
+        {total > 1 && ` (${position} of ${total})`}
         {running.step > 0 && `, step ${running.step}`}
         {running.target ? `: ${running.target}` : ""}
         {running.device ? `, on ${running.device}` : ""}
@@ -229,16 +249,22 @@ function RunBar({ running }: { running: LabRunning | null }) {
   );
 }
 
+function remoteApk(options: LabRunOptions): LabRunOptions {
+  return options.apk && /^https?:\/\//.test(options.apk) ? { apk: options.apk } : {};
+}
+
 function useStartRun(serial: string | null) {
   const run = useRunLab();
   const builds = useRemoteBuilds();
   const [downloading, setDownloading] = useState(false);
-  async function start(target: { matrix?: string; test?: string; rows: string[] }, options: LabRunOptions) {
+  const allowWrites = useLabSession((s) => s.allowWrites);
+  const env = useRunEnvironment(useLab().data?.environments ?? []);
+  async function start(target: { matrix?: string; matrices?: string[]; suite?: string; test?: string; rows: string[] }, options: LabRunOptions) {
     try {
       setDownloading(Boolean(options.apk && /^https?:\/\//.test(options.apk)));
       const apk = await resolveApk(options.apk, builds);
       setDownloading(false);
-      await run.mutateAsync({ ...target, serial, options: { ...options, apk } });
+      await run.mutateAsync({ ...target, environment: env?.file ?? "", serial, options: { ...options, apk }, allowWrites: allowWrites || undefined });
     } catch (e) {
       setDownloading(false);
       fail("Could not start the run")(e);
@@ -286,6 +312,7 @@ function MatrixPanel({
   const saveOptions = useLabCommand<{ file: string; options: LabRunOptions }>("lab_set_run_options");
   const remove = useLabCommand<{ file: string }>("lab_delete_matrix");
   const open = useLabCommand<{ path: string }>("lab_open");
+  const linked = useRunEnvironment(lab.environments ?? []);
   const rows = matrix.rows ?? [];
   const test = lab.tests.find((t) => t.path === matrix.test);
   const [selected, setSelected] = useState<string | null>(null);
@@ -293,7 +320,8 @@ function MatrixPanel({
   const busy = isRunActive(running);
   const failing = rows.find((_, i) => stats.states[i] === "fail");
   const current = rows.find((r) => r.name === selected) ?? failing ?? rows.find((r) => r.last) ?? rows[0];
-  const options: LabRunOptions = { app: matrix.app ?? test?.app ?? undefined, ...matrix.run };
+  const inherited: LabRunOptions = linked ? toRecipe(linked) : { app: matrix.app ?? test?.app ?? undefined };
+  const options: LabRunOptions = { ...inherited, ...matrix.run };
   const last = lastRunOf(rows);
   const broken = failing ? failedStep(failing.last) : null;
 
@@ -323,8 +351,8 @@ function MatrixPanel({
         >
           Delete
         </Button>
-        <Button variant="primary" icon={Play} disabled={busy || pending || rows.length === 0} onClick={() => start({ matrix: matrix.file, rows: rows.map((r) => r.name) }, options)}>
-          {downloading ? "Downloading app" : `Run ${rows.length} ${rows.length === 1 ? "row" : "rows"}`}
+        <Button variant="primary" icon={Play} disabled={busy || pending || rows.length === 0} onClick={() => start({ matrix: matrix.file, rows: rows.map((r) => r.name) }, remoteApk(options))}>
+          {downloading ? "Downloading app" : `Run ${rows.length} ${rows.length === 1 ? "variant" : "variants"}`}
         </Button>
       </Header>
 
@@ -342,7 +370,7 @@ function MatrixPanel({
             <Button size="sm" onClick={() => setSelected(failing.name)}>
               See steps
             </Button>
-            <Button size="sm" icon={Play} disabled={pending} onClick={() => start({ matrix: matrix.file, rows: [failing.name] }, options)}>
+            <Button size="sm" icon={Play} disabled={pending} onClick={() => start({ matrix: matrix.file, rows: [failing.name] }, remoteApk(options))}>
               Run again
             </Button>
           </div>
@@ -358,18 +386,18 @@ function MatrixPanel({
         </p>
       )}
 
-      <Card title="Each run" hint="click a step to change it; saved in the matrix file">
+      <Card title="Each run" hint={linked ? `on top of ${environmentTitle(linked.file)}; changes are saved in the variants file` : "click a step to change it; saved in the variants file"}>
         <RunRecipe
           value={options}
           tests={lab.tests.filter((t) => t.path !== matrix.test)}
           serial={serial}
           appHint={test?.app}
-          rowsLabel={`${rows.length} ${rows.length === 1 ? "row" : "rows"}`}
-          onChange={(next) => saveOptions.mutate({ file: matrix.file, options: next }, { onError: fail("Could not save the run settings") })}
+          rowsLabel={`${rows.length} ${rows.length === 1 ? "variant" : "variants"}`}
+          onChange={(next) => saveOptions.mutate({ file: matrix.file, options: overrides(next, inherited) }, { onError: fail("Could not save the run settings") })}
         />
       </Card>
 
-      <Card title="Rows" hint="each row runs the test with its own values; click a value to edit it">
+      <Card title="Variants" hint="each variant runs the scenario with its own values; click a value to edit it">
         <RowsTable
           rows={rows}
           test={test}
@@ -378,13 +406,32 @@ function MatrixPanel({
           selected={current?.name}
           busy={busy || pending}
           onSelect={setSelected}
-          onRun={(name) => start({ matrix: matrix.file, rows: [name] }, options)}
+          onRun={(name) => start({ matrix: matrix.file, rows: [name] }, remoteApk(options))}
           onSave={saveRows}
         />
       </Card>
 
       {current && <StepsCard title={`Steps of ${current.name}`} last={current.last} empty="Run this row to see its steps." />}
     </div>
+  );
+}
+
+function RecordCard({ dir, test, env }: { dir: string; test: string; env?: LabEnvironment }) {
+  const prompt = recordPrompt(dir, test, env);
+  return (
+    <Card title="No steps yet" hint="record them once, then run them as often as you like">
+      <div className="flex flex-col gap-2 px-3.5 py-3 text-[12px]">
+        <p className="text-muted">
+          Beholder runs scenarios but does not record them. Start the emulator, then ask your AI agent with Argent to record it:
+        </p>
+        <pre className="whitespace-pre-wrap rounded-[8px] bg-surface-2 px-3 py-2 font-mono text-[12px] text-txt ring-1 ring-line">{prompt}</pre>
+        <div>
+          <Button size="sm" icon={Copy} onClick={() => navigator.clipboard.writeText(prompt).then(() => toast("Prompt copied"))}>
+            Copy prompt
+          </Button>
+        </div>
+      </div>
+    </Card>
   );
 }
 
@@ -407,6 +454,9 @@ function TestPanel({
   const open = useLabCommand<{ path: string }>("lab_open");
   const users = lab.matrices.filter((m) => m.test === test.path);
   const [options, setOptions] = useState<LabRunOptions>(() => ({ ...users[0]?.run, app: users[0]?.app ?? test.app ?? undefined }));
+  const env = useRunEnvironment(lab.environments ?? []);
+  const saveEnv = useLabCommand<{ file: string; environment: unknown }, string>("lab_save_environment");
+  const empty = test.steps === 0;
   const busy = isRunActive(running);
   const state = testState(test, running);
   const broken = failedStep(test.last);
@@ -437,9 +487,15 @@ function TestPanel({
           Delete
         </Button>
         <Button icon={Plus} onClick={() => openDialog({ kind: "newMatrix", test: test.path })}>
-          New matrix
+          New variants
         </Button>
-        <Button variant="primary" icon={Play} disabled={busy || pending} onClick={() => start({ test: test.path, rows: [test.path] }, options)}>
+        <Button
+          variant="primary"
+          icon={Play}
+          disabled={busy || pending || empty}
+          title={empty ? "Record its steps first" : undefined}
+          onClick={() => start({ test: test.path, rows: [test.path] }, env ? {} : options)}
+        >
           {downloading ? "Downloading app" : "Run test"}
         </Button>
       </Header>
@@ -461,9 +517,24 @@ function TestPanel({
 
       {running?.error && running.test === test.path && <ErrorBox className="mb-4" message={running.error} />}
 
-      <Card title="Each run" hint="for this test only; matrices keep their own">
-        <RunRecipe value={options} onChange={setOptions} tests={lab.tests.filter((t) => t.path !== test.path)} serial={serial} appHint={test.app} rowsLabel="This test" />
-      </Card>
+      {empty && <RecordCard dir={lab.dir} test={test.path} env={env} />}
+
+      {env ? (
+        <Card title="Each run" hint={`from ${environmentTitle(env.file)}; changes apply to every scenario in it`}>
+          <RunRecipe
+            value={toRecipe(env)}
+            onChange={(next) => saveEnv.mutate({ file: env.file, environment: stored(fromRecipe(env, next)) }, { onError: fail("Could not save the environment") })}
+            tests={lab.tests.filter((t) => t.path !== test.path)}
+            serial={serial}
+            appHint={env.app}
+            rowsLabel="This test"
+          />
+        </Card>
+      ) : (
+        <Card title="Each run" hint="for this test only">
+          <RunRecipe value={options} onChange={setOptions} tests={lab.tests.filter((t) => t.path !== test.path)} serial={serial} appHint={test.app} rowsLabel="This test" />
+        </Card>
+      )}
 
       {vars.length > 0 && (
         <Card title="Values it uses" hint="set them per row in a matrix">
@@ -520,59 +591,172 @@ export function LabView() {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const createMatrix = useLabCommand<{ name: string; test: string }, string>("lab_create_matrix");
   const createTest = useLabCommand<{ name: string; app: string | null }, string>("lab_create_test");
+  const createEnv = useLabCommand<{ name: string; app: string }, string>("lab_create_environment");
+  const createSuite = useLabCommand<{ name: string }, string>("lab_create_suite");
+  const removeSuite = useLabCommand<{ file: string }>("lab_delete_suite");
+  const runEnvFile = useLabSession((s) => s.environment);
+  const setRunEnvFile = useLabSession((s) => s.setEnvironment);
+  const removeEnv = useLabCommand<{ file: string }>("lab_delete_environment");
+  const showSetup = useLabSetup((s) => s.show);
+  const { start, pending } = useStartRun(serial);
   const data = lab.data;
+  const noLab = lab.isSuccess && !lab.data;
+  useEffect(() => {
+    if (noLab) showSetup();
+  }, [noLab, showSetup]);
 
   if (lab.error) return <ErrorBox className="m-6" message={qError(lab.error) ?? "Could not read the lab"} />;
   if (!data) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-3">
-        <EmptyState icon={<FlaskConical size={18} />} title="Pick a test lab folder" hint="Use a folder with Argent tests under .argent/e2e, or an empty one to start from scratch." />
+        <EmptyState
+          icon={<FlaskConical size={18} />}
+          title="Set up your test lab"
+          hint="A short guide checks your device and Argent, creates the lab folder, and runs your first scenario."
+        />
+        <Button variant="primary" icon={Wand2} onClick={showSetup}>
+          Set up Lab
+        </Button>
         <div className="w-[320px]">
           <FolderCard />
         </div>
+        <LabSetup />
       </div>
     );
   }
 
   const running = data.running;
+  const environments = data.environments ?? [];
+  const suites = data.suites ?? [];
+  const suite =
+    selection?.kind === "suite" ? suites.find((x) => x.file === selection.id) : selection == null ? suites[0] : undefined;
+  const environment =
+    selection?.kind === "environment"
+      ? environments.find((e) => e.file === selection.id)
+      : selection == null && !suite
+        ? environments[0]
+        : undefined;
   const matrix =
-    selection?.kind === "matrix" ? data.matrices.find((m) => m.file === selection.id) : selection == null ? data.matrices[0] : undefined;
+    selection?.kind === "matrix"
+      ? data.matrices.find((m) => m.file === selection.id)
+      : selection == null && !environment && !suite
+        ? data.matrices[0]
+        : undefined;
   const test = selection?.kind === "test" ? data.tests.find((t) => t.path === selection.id) : undefined;
   const clear = () => setSelection(null);
+  const runEnv = environments.find((e) => e.file === runEnvFile) ?? (runEnvFile === "" ? undefined : environments[0]);
+  const openScenario = (scenario: string) =>
+    setSelection(scenario.startsWith("matrices/") ? { kind: "matrix", id: scenario } : { kind: "test", id: scenario });
 
   return (
     <div className="flex h-full min-h-0">
       <aside className="w-[260px] shrink-0 overflow-auto border-r border-line px-3 py-4">
         <SectionTitle>Lab folder</SectionTitle>
         <FolderCard dir={data.dir} />
+        <button type="button" onClick={showSetup} className="focus-ring mt-1 flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12px] text-muted hover:bg-surface-2">
+          <Wand2 size={13} /> Set up Lab
+        </button>
 
-        <SectionTitle onAdd={() => setDialog({ kind: "newMatrix" })} addLabel="New matrix">
-          Matrices
+        <RunInCard
+          environments={environments}
+          value={runEnv}
+          onChange={setRunEnvFile}
+          onEdit={() => runEnv && setSelection({ kind: "environment", id: runEnv.file })}
+          onNew={() => setDialog({ kind: "newEnvironment" })}
+          missing={runEnv ? missingSecrets(runEnv, data.secretsSet).length > 0 : false}
+        />
+
+        <SectionTitle onAdd={() => setDialog({ kind: "newTest", folder: "" })} addLabel="New test">
+          Tests
         </SectionTitle>
-        {data.matrices.length === 0 && <p className="px-2.5 py-1 text-[12px] text-muted">A matrix runs one test with several sets of values.</p>}
-        {data.matrices.map((m) => {
-          const stats = matrixStats(m, running);
+        {data.tests.length === 0 && <p className="px-2.5 py-1 text-[12px] text-muted">Record a test with Argent; it appears here.</p>}
+        {groupTests(data.tests).map((group) => (
+          <div key={group.folder || "."}>
+            {group.folder && (
+              <button
+                type="button"
+                aria-expanded={!collapsed[group.folder]}
+                onClick={() => setCollapsed((c) => ({ ...c, [group.folder]: !c[group.folder] }))}
+                className="focus-ring flex w-full min-w-0 items-center gap-1.5 rounded-[8px] px-2.5 py-1.5 text-left text-[12px] text-muted hover:bg-surface-2"
+              >
+                <FolderOpen size={13} className="shrink-0" />
+                <span className="truncate">{group.folder}</span>
+              </button>
+            )}
+            {!collapsed[group.folder] &&
+              group.tests.map((t) => {
+                const label = testLabel(t, running, runEnv?.sign_in);
+                return (
+                  <div key={t.path}>
+                    <button
+                      type="button"
+                      title={t.path}
+                      onClick={() => setSelection({ kind: "test", id: t.path })}
+                      className={clsx(
+                        "focus-ring flex w-full items-center gap-2 rounded-[8px] py-1.5 pr-2.5 text-left text-[13px] hover:bg-surface-2",
+                        group.folder ? "pl-7" : "pl-2.5",
+                        t.path === test?.path && "bg-surface-2 shadow-[inset_2px_0_0_var(--accent)]",
+                      )}
+                    >
+                      <span className={clsx("h-[7px] w-[7px] shrink-0 rounded-full", t.steps === 0 ? "ring-1 ring-muted" : STATE_DOT[testState(t, running)])} aria-hidden="true" />
+                      <span className="min-w-0 flex-1 truncate">{testName(t.path).split("/").pop()}</span>
+                      <span className={clsx("text-[11px]", label.tone)}>{label.text}</span>
+                    </button>
+                    {data.matrices
+                      .filter((m) => m.test === t.path)
+                      .map((m) => {
+                        const stats = matrixStats(m, running);
+                        return (
+                          <button
+                            key={m.file}
+                            type="button"
+                            onClick={() => setSelection({ kind: "matrix", id: m.file })}
+                            className={clsx(
+                              "focus-ring flex w-full items-center gap-2 rounded-[8px] py-1 pr-2.5 text-left text-[12px] text-muted hover:bg-surface-2",
+                              group.folder ? "pl-11" : "pl-7",
+                              m.file === matrix?.file && "bg-surface-2 text-txt shadow-[inset_2px_0_0_var(--accent)]",
+                            )}
+                          >
+                            <Layers size={12} className="shrink-0" />
+                            <span className="min-w-0 flex-1 truncate">{matrixName(m.file)}</span>
+                            <span className={clsx("text-[11px]", stats.failing ? "text-danger" : "text-muted")}>
+                              {stats.passing}/{stats.rows}
+                            </span>
+                          </button>
+                        );
+                      })}
+                  </div>
+                );
+              })}
+          </div>
+        ))}
+        <button
+          type="button"
+          onClick={() => setDialog({ kind: "newMatrix" })}
+          className="focus-ring mt-1 flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12px] text-muted hover:bg-surface-2"
+        >
+          <Layers size={12} /> New variants of a test
+        </button>
+
+        <SectionTitle onAdd={() => setDialog({ kind: "newSuite" })} addLabel="New suite">
+          Suites
+        </SectionTitle>
+        {suites.length === 0 && <p className="px-2.5 py-1 text-[12px] text-muted">A suite runs several tests and variants in order.</p>}
+        {suites.map((x) => {
+          const sum = suiteSummary(data, x);
           return (
             <button
-              key={m.file}
+              key={x.file}
               type="button"
-              onClick={() => setSelection({ kind: "matrix", id: m.file })}
+              onClick={() => setSelection({ kind: "suite", id: x.file })}
               className={clsx(
-                "focus-ring flex w-full flex-col gap-1.5 rounded-[8px] px-2.5 py-2 text-left hover:bg-surface-2",
-                m.file === matrix?.file && "bg-surface-2 shadow-[inset_2px_0_0_var(--accent)]",
+                "focus-ring flex w-full items-center gap-2 rounded-[8px] px-2.5 py-2 text-left text-[13px] hover:bg-surface-2",
+                x.file === suite?.file && "bg-surface-2 shadow-[inset_2px_0_0_var(--accent)]",
               )}
             >
-              <span className="flex w-full items-baseline gap-2">
-                <span className="min-w-0 flex-1 truncate text-[13px]">{matrixName(m.file)}</span>
-                <span className={clsx("text-[11px]", stats.failing ? "text-danger" : "text-muted")}>
-                  {stats.passing}/{stats.rows}
-                </span>
-              </span>
-              <span className="flex h-1 w-full gap-[2px]" aria-hidden="true">
-                {stats.states.map((state, i) => (
-                  <i key={i} className={clsx("block flex-1 rounded-full", STATE_DOT[state])} />
-                ))}
-              </span>
+              <Layers size={13} className="shrink-0 text-muted" />
+              <span className="min-w-0 flex-1 truncate">{suiteName(x.file)}</span>
+              <span className={clsx("text-[11px]", sum.failing ? "text-danger" : "text-muted")}>{sum.text}</span>
             </button>
           );
         })}
@@ -581,62 +765,55 @@ export function LabView() {
             {p.file} has a syntax error
           </p>
         ))}
-
-        <SectionTitle onAdd={() => setDialog({ kind: "newTest", folder: "" })} addLabel="New test">
-          Tests
-        </SectionTitle>
-        {data.tests.length === 0 && <p className="px-2.5 py-1 text-[12px] text-muted">No tests under .argent/e2e yet.</p>}
-        {groupTests(data.tests).map((group) => (
-          <div key={group.folder || "."}>
-            {group.folder && (
-              <div className="group flex items-center">
-                <button
-                  type="button"
-                  aria-expanded={!collapsed[group.folder]}
-                  onClick={() => setCollapsed((c) => ({ ...c, [group.folder]: !c[group.folder] }))}
-                  className="focus-ring flex min-w-0 flex-1 items-center gap-1.5 rounded-[8px] px-2.5 py-1.5 text-left text-[12px] text-muted hover:bg-surface-2"
-                >
-                  <FolderOpen size={13} className="shrink-0" />
-                  <span className="truncate">{group.folder}</span>
-                </button>
-                <Button
-                  size="icon"
-                  icon={Plus}
-                  aria-label={`New test in ${group.folder}`}
-                  className="opacity-0 focus:opacity-100 group-hover:opacity-100"
-                  onClick={() => setDialog({ kind: "newTest", folder: group.folder })}
-                />
-              </div>
-            )}
-            {!collapsed[group.folder] &&
-              group.tests.map((t) => (
-                <button
-                  key={t.path}
-                  type="button"
-                  title={t.path}
-                  onClick={() => setSelection({ kind: "test", id: t.path })}
-                  className={clsx(
-                    "focus-ring flex w-full items-center gap-2 rounded-[8px] py-1.5 pr-2.5 text-left text-[12px] text-txt/85 hover:bg-surface-2",
-                    group.folder ? "pl-7" : "pl-2.5",
-                    t.path === test?.path && "bg-surface-2 shadow-[inset_2px_0_0_var(--accent)]",
-                  )}
-                >
-                  <span className={clsx("h-[7px] w-[7px] shrink-0 rounded-full", STATE_DOT[testState(t, running)])} aria-hidden="true" />
-                  <span className="min-w-0 flex-1 truncate">{testName(t.path).split("/").pop()}</span>
-                </button>
-              ))}
-          </div>
-        ))}
       </aside>
 
-      {test ? (
+      {suite ? (
+        <SuitePanel
+          key={suite.file}
+          suite={suite}
+          lab={data}
+          env={runEnv}
+          runBar={<RunBar running={running} />}
+          busy={isRunActive(running) || pending}
+          onRun={(scenarios) => start({ matrices: scenarios, suite: suite.file, rows: [] }, {})}
+          onOpen={openScenario}
+          onEditEnvironment={() => runEnv && setSelection({ kind: "environment", id: runEnv.file })}
+          onDelete={() =>
+            setDialog({
+              kind: "confirm",
+              title: "Delete suite",
+              label: "Delete",
+              message: `Delete ${suite.file}? Its scenarios and variants stay.`,
+              action: () => removeSuite.mutate({ file: suite.file }, { onSuccess: clear, onError: fail("Could not delete the suite") }),
+            })
+          }
+        />
+      ) : environment ? (
+        <EnvironmentPanel
+          key={environment.file}
+          env={environment}
+          lab={data}
+          serial={serial}
+          runBar={<RunBar running={running} />}
+          busy={isRunActive(running) || pending}
+          onDelete={() =>
+            setDialog({
+              kind: "confirm",
+              title: "Delete environment",
+              label: "Delete",
+              message: `Delete ${environment.file}? Scenarios that use it keep their variants. Secrets stay in .argent/secrets.env.`,
+              action: () => removeEnv.mutate({ file: environment.file }, { onSuccess: clear, onError: fail("Could not delete the environment") }),
+            })
+          }
+        />
+      ) : test ? (
         <TestPanel key={test.path} test={test} lab={data} serial={serial} openDialog={setDialog} onDeleted={clear} />
       ) : matrix ? (
         <MatrixPanel key={matrix.file} matrix={matrix} lab={data} serial={serial} openDialog={setDialog} onDeleted={clear} />
       ) : (
         <div className="min-w-0 flex-1 px-6 py-5">
           <RunBar running={running} />
-          <EmptyState icon={<FlaskConical size={18} />} title="Pick a matrix or a test" hint="Or create one with the + buttons on the left." />
+          <EmptyState icon={<FlaskConical size={18} />} title="Pick a suite, variants or a scenario" hint="Or create one with the + buttons on the left." />
         </div>
       )}
 
@@ -654,6 +831,41 @@ export function LabView() {
                   setSelection({ kind: "matrix", id: file });
                 },
                 onError: fail("Could not create the matrix"),
+              },
+            )
+          }
+        />
+      )}
+      {dialog?.kind === "newSuite" && (
+        <NewSuiteDialog
+          onClose={() => setDialog(null)}
+          onCreate={(name) =>
+            createSuite.mutate(
+              { name },
+              {
+                onSuccess: (file) => {
+                  setDialog(null);
+                  setSelection({ kind: "suite", id: file });
+                },
+                onError: fail("Could not create the suite"),
+              },
+            )
+          }
+        />
+      )}
+      {dialog?.kind === "newEnvironment" && (
+        <NewEnvironmentDialog
+          appHint={data.tests.find((t) => t.app)?.app ?? ""}
+          onClose={() => setDialog(null)}
+          onCreate={(name, app) =>
+            createEnv.mutate(
+              { name, app },
+              {
+                onSuccess: (file) => {
+                  setDialog(null);
+                  setSelection({ kind: "environment", id: file });
+                },
+                onError: fail("Could not create the environment"),
               },
             )
           }
@@ -689,6 +901,7 @@ export function LabView() {
           }}
         />
       )}
+      <LabSetup />
     </div>
   );
 }

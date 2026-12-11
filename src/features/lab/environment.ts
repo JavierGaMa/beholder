@@ -1,0 +1,81 @@
+import type { LabEnvironment, LabMatrix, LabRunOptions } from "./types";
+
+export const PERMISSIONS: { id: string; label: string }[] = [
+  { id: "android.permission.ACCESS_FINE_LOCATION", label: "Precise location" },
+  { id: "android.permission.ACCESS_COARSE_LOCATION", label: "Approximate location" },
+  { id: "android.permission.ACCESS_BACKGROUND_LOCATION", label: "Background location" },
+  { id: "android.permission.CAMERA", label: "Camera" },
+  { id: "android.permission.POST_NOTIFICATIONS", label: "Notifications" },
+];
+
+export function environmentName(file: string): string {
+  return file.replace(/^environments\//, "").replace(/\.toml$/, "");
+}
+
+export function environmentTitle(file: string): string {
+  return environmentName(file)
+    .split(/[-_]/)
+    .filter(Boolean)
+    .map((w) => (w.length <= 3 ? w.toUpperCase() : w[0].toUpperCase() + w.slice(1)))
+    .join(" ");
+}
+
+export function belongsTo(matrix: LabMatrix, env: LabEnvironment): boolean {
+  return Boolean(matrix.environment) && environmentName(matrix.environment ?? "") === environmentName(env.file);
+}
+
+export function toRecipe(env: LabEnvironment): LabRunOptions {
+  return { app: env.app, apk: env.apk, avd: env.avd, clear_data: env.clear_data, setup: env.sign_in };
+}
+
+export function fromRecipe(env: LabEnvironment, recipe: LabRunOptions): LabEnvironment {
+  return { ...env, app: recipe.app || env.app, apk: recipe.apk, avd: recipe.avd, clear_data: recipe.clear_data, sign_in: recipe.setup };
+}
+
+export function stored(env: LabEnvironment): Omit<LabEnvironment, "file" | "secretsNeeded"> {
+  const rest: Partial<LabEnvironment> = { ...env };
+  delete rest.file;
+  delete rest.secretsNeeded;
+  return rest as Omit<LabEnvironment, "file" | "secretsNeeded">;
+}
+
+export function missingSecrets(env: LabEnvironment, set: string[] = []): string[] {
+  return (env.secretsNeeded ?? []).filter((name) => !set.includes(name));
+}
+
+export function isSecretName(name: string): boolean {
+  return /^[A-Z0-9_]+$/.test(name);
+}
+
+export function looksSecret(name: string): boolean {
+  return /PASS|TOKEN|KEY|SECRET/.test(name);
+}
+
+export function guardPath(path: string): string {
+  const parts = path.split("?")[0].split("/");
+  const last = parts[parts.length - 1];
+  if (parts.length > 2 && /\d|^[0-9a-f-]{16,}$/i.test(last)) parts[parts.length - 1] = "*";
+  return parts.join("/") || "/";
+}
+
+export function overrides(next: LabRunOptions, inherited: LabRunOptions): LabRunOptions {
+  const out: LabRunOptions = {};
+  for (const key of Object.keys(next) as (keyof LabRunOptions)[]) {
+    if (next[key] !== inherited[key]) Object.assign(out, { [key]: next[key] ?? (typeof inherited[key] === "boolean" ? false : "") });
+  }
+  return out;
+}
+
+export function scenarioName(test: string, taken: string[]): string {
+  const base = (test.split("/").pop() ?? test).replace(/\.ya?ml$/, "").replace(/[^A-Za-z0-9_-]+/g, "-") || "scenario";
+  let name = base;
+  for (let i = 2; taken.includes(name); i++) name = `${base}-${i}`;
+  return name;
+}
+
+export function recordPrompt(dir: string, test: string, env?: LabEnvironment): string {
+  const app = env?.app ? ` of ${env.app}` : "";
+  const secrets = (env?.secrets ?? []).map((s) => `{{secret:${s}}}`).join(", ");
+  const signIn = env?.sign_in && env.sign_in !== test ? ` It starts already signed in (${env.sign_in} runs first).` : secrets ? ` Use ${secrets} for the account.` : "";
+  return `Use Argent to record the e2e test ${test} in ${dir} on the running Android emulator: walk the flow${app} once while recording, check each screen as it appears, and save it to that file.${signIn}`;
+}

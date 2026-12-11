@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { failedStep, groupTests, lastRunOf, matrixName, matrixStats, nextRowName, rowState, testState, usedValues, varColumns } from "./summary";
+import { failedStep, groupTests, lastRunOf, matrixName, matrixStats, nextRowName, rowState, testLabel, testState, usedValues, varColumns } from "./summary";
 import type { LabMatrix, LabRow, LabRun, LabRunning } from "./types";
 
 const run = (ok: boolean, durationMs: number): LabRun => ({ ok, passed: 1, failed: ok ? 0 : 1, errored: 0, skipped: 0, startedAt: 0, durationMs });
@@ -19,8 +19,8 @@ describe("lab summary", () => {
     expect(matrix.rows!.map((row) => rowState(matrix, row, null))).toEqual(["pass", "fail", "never"]);
   });
 
-  it("marks the running row and the rows queued after it", () => {
-    const running: LabRunning = { matrix: "matrices/oe.toml", row: "b", queue: ["a", "b", "c"], step: 3, startedAt: 0 };
+  it("marks the running row and the rows still queued", () => {
+    const running: LabRunning = { matrix: "matrices/oe.toml", row: "b", queue: ["c"], step: 3, startedAt: 0 };
     expect(matrix.rows!.map((row) => rowState(matrix, row, running))).toEqual(["pass", "running", "queued"]);
     expect(rowState(matrix, matrix.rows![1], { ...running, done: true, error: "boom" })).toBe("fail");
     expect(rowState(matrix, matrix.rows![1], { ...running, matrix: "matrices/other.toml" })).toBe("fail");
@@ -63,5 +63,13 @@ describe("lab summary", () => {
     expect(failedStep({ ...run(false, 1), steps: [{ index: 0, kind: "tap", status: "skip" }] })).toBeNull();
     expect(failedStep(run(true, 1))).toBeNull();
     expect(lastRunOf(matrix.rows!.concat({ name: "d", last: failing }))).toBe(failing);
+  });
+
+  it("labels a test by its role, its steps and its last run", () => {
+    const signIn = { path: "s.yaml", last: null, steps: 0 };
+    expect(testLabel(signIn, null, "s.yaml").text).toBe("sign-in");
+    expect(testLabel({ path: "e.yaml", last: null, steps: 0 }, null, "s.yaml").text).toBe("no steps");
+    expect(testLabel({ path: "p.yaml", last: run(true, 1), steps: 4 }, null, undefined).text).toBe("passed");
+    expect(testLabel({ path: "n.yaml", last: null, steps: 4 }, null, undefined).text).toBe("not run");
   });
 });
