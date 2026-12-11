@@ -56,7 +56,13 @@ pub async fn download_apk(
 #[tauri::command]
 pub async fn install_apk(state: State<'_, AppState>, serial: String, path: String) -> Result<(), String> {
     let runner = state.get_runner().await.map_err(|e| e.to_string())?;
-    let device = bh_device::AdbDevice::new(runner.as_ref(), &serial);
+    tokio::task::spawn_blocking(move || install_blocking(runner.as_ref(), &serial, &path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+pub(crate) fn install_blocking(runner: &bh_device::RealRunner, serial: &str, path: &str) -> Result<(), String> {
+    let device = bh_device::AdbDevice::new(runner, serial);
     let package = RealSdkRunner::discover()
         .ok()
         .and_then(|sdk| find_aapt(sdk.sdk_root()))
