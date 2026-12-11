@@ -6,6 +6,7 @@ import type { ScreenFilter } from "../features/requests/filters";
 
 export const MAX_EXCHANGES = 2000;
 export const MAX_WS_FRAMES = 500;
+export const MAX_WS_CONNECTIONS = 200;
 
 export type TargetKind = "emulator" | "device";
 
@@ -228,6 +229,7 @@ export const useTraffic = create<TrafficState>((set) => ({
           }
         }
       }
+      if (wsConnections !== s.wsConnections) evictWsConnections(wsConnections);
       if (orderChanged) {
         while (order.length > MAX_EXCHANGES) {
           const id = order.shift();
@@ -259,6 +261,23 @@ export const useTraffic = create<TrafficState>((set) => ({
       };
     }),
 }));
+
+function evictWsConnections(map: Map<number, WsConnection>) {
+  let excess = map.size - MAX_WS_CONNECTIONS;
+  if (excess <= 0) return;
+  for (const [id, conn] of map) {
+    if (excess <= 0) return;
+    if (conn.closed) {
+      map.delete(id);
+      excess -= 1;
+    }
+  }
+  for (const id of map.keys()) {
+    if (excess <= 0) return;
+    map.delete(id);
+    excess -= 1;
+  }
+}
 
 function applyWs(map: Map<number, WsConnection>, ev: WsEvent) {
   switch (ev.kind) {
