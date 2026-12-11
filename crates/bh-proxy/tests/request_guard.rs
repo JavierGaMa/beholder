@@ -1,0 +1,90 @@
+use std::sync::Arc;
+
+#[tokio::test]
+async fn a_guarded_request_is_refused_recorded_and_never_dialed() {
+    let ca = bh_ca::generate_ca().unwrap();
+    let sink = Arc::new(bh_core::RecordingSink::default());
+    let stats = Arc::new(bh_proxy::HostStats::default());
+    stats.guard.set(vec![bh_proxy::GuardRule {
+        method: "POST".into(),
+        path: "/orders/*".into(),
+        host: None,
+    }]);
+    let handle = bh_proxy::start_mitm_with_stats(
+        0,
+        &ca,
+        2_000_000,
+        sink.clone(),
+        bh_proxy::MetroBypass { port: 8081, enabled: false },
+        Default::default(),
+        stats.clone(),
+        Default::default(),
+    )
+    .await
+    .unwrap();
+    let client = reqwest::Client::builder()
+        .proxy(reqwest::Proxy::all(format!("http://127.0.0.1:{}", handle.port)).unwrap())
+        .build()
+        .unwrap();
+
+    let res = client.post("http://orders.invalid/orders/58213").body("{}").send().await.unwrap();
+    assert_eq!(res.status(), 403);
+    assert_eq!(res.text().await.unwrap(), "blocked by the Beholder Lab guard");
+    let other = client.get("http://orders.invalid/orders/58213").send().await.unwrap();
+    assert_eq!(other.status(), 502);
+
+    handle.stop().await;
+    assert_eq!(stats.guard.take_hits(), vec!["POST /orders/58213"]);
+    let events = sink.events.lock().unwrap();
+    assert!(events.iter().any(|e| matches!(e, bh_core::TrafficEvent::ExchangeStarted { request, .. } if request.method == "POST")));
+    assert!(events.iter().any(|e| matches!(e, bh_core::TrafficEvent::ExchangeFailed { error, .. } if error == "blocked by the Lab guard: POST /orders/58213")));
+}
+
+#[tokio::test]
+async fn a_request_sent_to_a_local_route_is_not_guarded() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 4096];
+        let _ = socket.read(&mut buf).await;
+        let _ = socket.write_all(b"HTTP/1.1 201 Created\r\nContent-Length: 5\r\nConnection: close\r\n\r\nlocal").await;
+    });
+    let file = bh_core::parse_route_file(&format!(
+        r#"{{"version":1,"name":"mocks","routes":[{{"id":"orders","match":{{"pathPrefix":"/orders"}},"target":"http://127.0.0.1:{port}"}}]}}"#
+    ))
+    .unwrap();
+    let routes: bh_proxy::SharedRoutes = Arc::new(std::sync::RwLock::new(bh_proxy::ActiveRoutes {
+        routes: file.routes,
+        enabled: ["orders".to_string()].into(),
+        ..Default::default()
+    }));
+    let stats = Arc::new(bh_proxy::HostStats::default());
+    stats.guard.set(vec![bh_proxy::GuardRule { method: "*".into(), path: "/orders/*".into(), host: None }]);
+    let handle = bh_proxy::start_mitm_with_stats(
+        0,
+        &bh_ca::generate_ca().unwrap(),
+        2_000_000,
+        Arc::new(bh_core::RecordingSink::default()),
+        bh_proxy::MetroBypass { port: 8081, enabled: false },
+        Default::default(),
+        stats.clone(),
+        routes,
+    )
+    .await
+    .unwrap();
+    let client = reqwest::Client::builder()
+        .proxy(reqwest::Proxy::all(format!("http://127.0.0.1:{}", handle.port)).unwrap())
+        .build()
+        .unwrap();
+
+    let res = client.post("http://orders.invalid/orders/1").body("{}").send().await.unwrap();
+    assert_eq!(res.status(), 201);
+    assert_eq!(res.text().await.unwrap(), "local");
+    let other = client.get("http://orders.invalid/other/orders/1").send().await.unwrap();
+    assert_eq!(other.status(), 502);
+
+    handle.stop().await;
+    assert!(stats.guard.take_hits().is_empty());
+}

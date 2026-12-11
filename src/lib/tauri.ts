@@ -103,18 +103,41 @@ function mockLab() {
   });
   return {
     dir: "/Users/me/e2e-lab",
-    tests: [".argent/e2e/shop/checkout/add-to-cart.yaml"],
+    tests: [
+      { path: ".argent/e2e/shop/auth/sign-in.yaml", last: null, vars: [{ name: "user", default: "", secret: true }, { name: "password", default: "", secret: true }], app: "com.example.shop" },
+      { path: ".argent/e2e/shop/checkout/add-to-cart.yaml", last: null, vars: [{ name: "category", default: "1", secret: false }, { name: "product", default: "0", secret: false }], app: "com.example.shop" },
+    ],
     problems: [],
-    running: { matrix: "matrices/shop-plp.toml", row: "third", queue: ["third"], step: 13, startedAt: Date.now() - 18_000 },
+    running: null,
+    secretsSet: ["SHOP_QA_MX_USER"],
+    environments: [
+      {
+        file: "environments/shop-qa-mx.toml",
+        app: "com.example.shop",
+        apk: "/apks/shop-v2.0.59-QA.apk",
+        role: "preseller",
+        vars: { country: "MX" },
+        sign_in: ".argent/e2e/shop/auth/sign-in.yaml",
+        clear_data: true,
+        sync_clock: true,
+        capture: true,
+        grant: ["android.permission.ACCESS_FINE_LOCATION", "android.permission.CAMERA"],
+        secrets: ["SHOP_QA_MX_USER", "SHOP_QA_MX_PASSWORD"],
+        guard: { allow_writes: false, requests: [{ method: "POST", path: "/orders/*" }, { method: "*", path: "/v1/catalog*" }] },
+        routes: ["orders"],
+        secretsNeeded: ["SHOP_QA_MX_USER", "SHOP_QA_MX_PASSWORD"],
+      },
+    ],
     matrices: [
       {
         file: "matrices/shop-plp.toml",
         test: ".argent/e2e/shop/checkout/add-to-cart.yaml",
+        environment: "shop-qa-mx",
         app: "com.example.shop",
         prerequisite: "Signed in, client detail visible, cart empty",
         rows: [
           { name: "first", vars: { category: "1", product: "0" }, last: run(31400, { category: "1", product: "0" }) },
-          { name: "second", vars: { category: "1", product: "1" }, last: run(34800, { category: "1", product: "1" }) },
+          { name: "second", vars: { category: "1", product: "1" }, last: { ...run(34800, { category: "1", product: "1" }), guard: ["POST /orders/58213"] } },
           { name: "third", vars: { category: "2", product: "0" }, last: null },
         ],
       },
@@ -154,6 +177,17 @@ async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>): Promi
       } as T;
     case "lab_read":
       return mockLab() as T;
+    case "lab_argent":
+      return { found: true, ok: true, version: "0.38.0", minimum: "0.38", command: "/bin/zsh -lic 'argent --version'", output: "0.38.0" } as T;
+    case "lab_ready":
+      return [
+        { id: "argent", title: "Test robot", ok: true, detail: "Argent 0.38.0" },
+        { id: "device", title: "Device", ok: true, detail: "emulator-5554 is online" },
+        { id: "app", title: "App", ok: true, detail: "shop-v2.0.59-QA.apk is installed when the run starts" },
+        { id: "account", title: "Test account", ok: false, detail: "Missing SHOP_QA_MX_PASSWORD" },
+        { id: "sign_in", title: "Starts signed in", ok: true, detail: "shop/auth/sign-in" },
+        { id: "clock", title: "Device clock", ok: true, detail: "In sync" },
+      ] as T;
     case "console_apps":
       return [
         { package: "com.example.shop", pid: 4211 },
@@ -200,7 +234,14 @@ async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>): Promi
     case "apks_download_dir":
       return { dir: "~/Downloads/beholder-apks" } as T;
     case "list_local_apks":
-      return [] as T;
+      return ["2.0.6-QA-build-2006-release-RN-from-17-07-2026", "2.0.59-QA-build-2059-release-RN-from-26-11-2026", "2.0.57-PROD-build-2057-release-RN-from-24-11-2026", "2.0.57-QA-build-2057-release-RN-from-21-11-2026", "2.0.40-QA-build-2040-release-RN-from-14-10-2026"].map((v) => ({ name: `shop-v${v}.apk`, path: `/apks/shop-v${v}.apk`, size_bytes: 90_000_000 })) as T;
+    case "list_routes":
+      return [{ path: "/stack/routes.json", name: "local stack", error: null, routes: [
+        { key: "/stack/routes.json::orders", id: "orders", path_prefix: "/v1/orders", host: null, target: "http://127.0.0.1:4000", enabled: false },
+        { key: "/stack/routes.json::catalog", id: "catalog", path_prefix: "/v1/catalog", host: null, target: "http://127.0.0.1:4100", enabled: false },
+      ] }] as T;
+    case "apk_package":
+      return "com.example.shop" as T;
     default:
       return undefined as T;
   }

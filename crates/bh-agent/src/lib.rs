@@ -1,6 +1,8 @@
 pub mod format;
 pub mod http;
 pub mod lab;
+pub mod lab_env;
+pub mod lab_suite;
 pub mod store;
 pub mod tools;
 

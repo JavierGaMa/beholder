@@ -9,8 +9,7 @@ export function matrixName(file: string): string {
 export function rowState(matrix: LabMatrix, row: LabRow, running: LabRunning | null): RowState {
   if (running && !running.done && running.matrix === matrix.file) {
     if (running.row === row.name) return "running";
-    const at = running.queue.indexOf(row.name);
-    if (at > running.queue.indexOf(running.row)) return "queued";
+    if (running.queue.includes(row.name)) return "queued";
   }
   if (!row.last) return "never";
   return row.last.ok ? "pass" : "fail";
@@ -89,4 +88,14 @@ export function failedStep(run: LabRun | null): LabStep | null {
 
 export function lastRunOf(rows: LabRow[]): LabRun | null {
   return rows.reduce<LabRun | null>((latest, row) => (row.last && (!latest || row.last.startedAt > latest.startedAt) ? row.last : latest), null);
+}
+
+export function testLabel(test: LabTest, running: LabRunning | null, signIn: string | undefined): { text: string; tone: string } {
+  if (test.path === signIn) return { text: "sign-in", tone: "text-muted" };
+  if (test.steps === 0) return { text: "no steps", tone: "text-warn" };
+  const state = testState(test, running);
+  if (state === "running") return { text: "running", tone: "text-accent" };
+  if (state === "pass") return { text: "passed", tone: "text-ok" };
+  if (state === "fail") return { text: "failed", tone: "text-danger" };
+  return { text: "not run", tone: "text-muted" };
 }

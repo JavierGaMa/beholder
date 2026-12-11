@@ -1,0 +1,67 @@
+import { describe, expect, it } from "vitest";
+import { belongsTo, environmentTitle, fromRecipe, guardPath, missingSecrets, overrides, recordPrompt, scenarioName, stored, toRecipe } from "./environment";
+import type { LabEnvironment } from "./types";
+
+const env: LabEnvironment = {
+  file: "environments/advisor-qa-mx.toml",
+  app: "com.sfa.advisor",
+  apk: "/apks/a.apk",
+  sign_in: ".argent/e2e/sign-in.yaml",
+  clear_data: true,
+  secretsNeeded: ["U", "P"],
+  role: "preseller",
+};
+
+describe("environment helpers", () => {
+  it("titles an environment from its file name", () => {
+    expect(environmentTitle(env.file)).toBe("Advisor QA MX");
+  });
+
+  it("maps the sign-in scenario to the run recipe and back", () => {
+    const recipe = toRecipe(env);
+    expect(recipe.setup).toBe(".argent/e2e/sign-in.yaml");
+    const next = fromRecipe(env, { ...recipe, setup: undefined, clear_data: false });
+    expect(next.sign_in).toBeUndefined();
+    expect(next.clear_data).toBe(false);
+    expect(next.role).toBe("preseller");
+  });
+
+  it("drops read-only fields before saving", () => {
+    expect(stored(env)).not.toHaveProperty("file");
+    expect(stored(env)).not.toHaveProperty("secretsNeeded");
+  });
+
+  it("lists secrets that are not set", () => {
+    expect(missingSecrets(env, ["U"])).toEqual(["P"]);
+  });
+
+  it("matches matrices by environment name", () => {
+    expect(belongsTo({ file: "matrices/a.toml", test: "t", environment: "advisor-qa-mx" }, env)).toBe(true);
+    expect(belongsTo({ file: "matrices/a.toml", test: "t" }, env)).toBe(false);
+  });
+
+  it("turns a request path into a guard pattern", () => {
+    expect(guardPath("/orders/58213?x=1")).toBe("/orders/*");
+    expect(guardPath("/api/orders")).toBe("/api/orders");
+    expect(guardPath("/")).toBe("/");
+  });
+
+  it("keeps only the settings that differ from the environment", () => {
+    const inherited = toRecipe(env);
+    expect(overrides({ ...inherited, apk: "/apks/b.apk" }, inherited)).toEqual({ apk: "/apks/b.apk" });
+    expect(overrides({ ...inherited, setup: undefined, clear_data: false }, inherited)).toEqual({ setup: "", clear_data: false });
+    expect(overrides(inherited, inherited)).toEqual({});
+  });
+
+  it("names a scenario after its test without clashing", () => {
+    expect(scenarioName(".argent/e2e/advisor/create-order.yaml", [])).toBe("create-order");
+    expect(scenarioName(".argent/e2e/test1.yaml", ["test1", "test1-2"])).toBe("test1-3");
+  });
+
+  it("writes a recording prompt that knows the environment", () => {
+    const prompt = recordPrompt("/lab", ".argent/e2e/order.yaml", { ...env, sign_in: ".argent/e2e/sign-in.yaml" });
+    expect(prompt).toContain(".argent/e2e/order.yaml in /lab");
+    expect(prompt).toContain("starts already signed in");
+    expect(recordPrompt("/lab", ".argent/e2e/sign-in.yaml", { ...env, sign_in: ".argent/e2e/sign-in.yaml", secrets: ["U"] })).toContain("{{secret:U}}");
+  });
+});

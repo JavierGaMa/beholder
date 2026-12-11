@@ -1,5 +1,6 @@
 mod authority;
 pub mod decode;
+pub mod guard;
 pub mod handler;
 pub mod stats;
 pub mod ws;
@@ -17,6 +18,7 @@ use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::sync::{Arc, RwLock};
 use thiserror::Error;
+pub use guard::{GuardRule, RequestGuard};
 pub use stats::HostStats;
 use ws::RecordingWsHandler;
 

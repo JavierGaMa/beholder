@@ -128,6 +128,41 @@ The section is optional. The lab is a folder you keep outside Beholder, usually 
 - `.argent/e2e/**/*.yaml`: Argent e2e tests
 - `matrices/*.toml`: test matrices. Each names a `test`, an `app`, an optional `prerequisite`, and `[[rows]]` with a `name` and the `vars` passed as `argent e2e run <test> --var NAME=value`
 
+- `environments/*.toml`: environments. An environment is where a run happens: the app, version, country, role, test account, routes and guard. It does not list scenarios; you pick it in **Run in** when you run anything. A matrix's own `[run]` overrides the environment key by key, and row `vars` win over environment `vars`
+- Run settings are layered: the environment first, then the variants file's `[run]`, then a single variant's `vars`; the later one wins. An empty string in `[run]` (`setup = ""`, `apk = ""`) switches off what the environment sets. The sign-in test runs before the first test and again after every data clear. `wait_updates = true` opens the app after the data is cleared and waits until a CodePush update has been downloaded, applied and the app has restarted, read from the captured traffic. A permission that cannot be granted is reported as a warning instead of stopping the run
+- `suites/*.toml`: suites, the scenarios that cover a test matrix, run in order: `scenarios = ["matrices/cart.toml", ".argent/e2e/orders/create.yaml"]`. A matrix entry runs all its rows; a test entry runs once. The environment's sign-in is skipped when it appears in the suite, because it already runs before each scenario
+- `.argent/secrets.env`: the test account, written by the Lab's Test account card as `NAME=value` lines and added to the lab's `.gitignore`. Scenarios type them with <code v-pre>{{secret:NAME}}</code>. Beholder only reports which names are set, never their values
+
+```toml
+app = "com.example.app"
+apk = "/path/to/app-qa.apk"
+avd = "Pixel_9"
+role = "preseller"
+vars = { country = "MX" }
+sign_in = ".argent/e2e/app/sign-in.yaml"
+clear_data = true
+grant = ["android.permission.ACCESS_FINE_LOCATION", "android.permission.CAMERA"]
+sync_clock = true
+capture = true
+secrets = ["APP_MX_USER", "APP_MX_PASSWORD"]
+routes = ["orders"]
+
+[guard]
+allow_writes = false
+
+[[guard.requests]]
+method = "POST"
+path = "/orders/*"
+```
+
+Each run boots `avd`, installs `apk`, syncs the device clock when it drifts more than a minute, and starts a capture when `capture` is on or a guard rule applies. Then, for every row, it clears the app data, grants each permission in `grant`, runs the `sign_in` scenario and finally the row's scenario. A failing phase stops the run with the raw `adb` or `argent` output.
+
+`routes` lists the ids of [local routes](/guide/routes) to turn on during a Lab run; Beholder restores their previous state when the run ends. A request sent to a route goes to your local service and is never refused by the guard.
+
+`[[guard.requests]]` lists requests the proxy refuses with `403` during a Lab run while `allow_writes` is `false`. `method` is exact or `*` for any method, `path` is a pattern where `*` matches anything, and an optional `host` takes the same forms as host rules. A refused request never leaves your machine, is still recorded, and shows on the row as "Blocked by guard". In the Protection card each loaded route can be Off, Use or Block; Block adds a `*` rule for its path. The Let blocked requests through switch lets them through for the next runs without editing the file. From a request's detail, Guard in Lab adds its method and path to an environment.
+
+The Lab checks before a run that Argent 0.38 or newer is installed, the device is online, the app or APK is available, every secret the environment and its scenarios use is set, the sign-in scenario exists and the device clock is right. Set up Lab in the command palette walks through all of it, from installing Argent to the first run.
+
 `beholder_lab` returns each test and row with a summary of its last run: the counts and the failed steps with their reason and screenshot. Pass `row` (and `matrix` when the row name repeats) or `test` to get every step of that run.
 
 ## Appearance

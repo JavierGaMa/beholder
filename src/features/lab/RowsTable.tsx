@@ -128,7 +128,7 @@ export function RowsTable({
         <thead>
           <tr className="text-left text-[11px] text-muted">
             <th className="w-8" />
-            <th className="px-2 py-2 font-medium">Row</th>
+            <th className="px-2 py-2 font-medium">Variant</th>
             {columns.map((c) => (
               <th key={c.name} className="px-2 py-2 font-mono font-medium" title={c.default ? `Defaults to ${c.default} in the test` : undefined}>
                 {c.name}
@@ -213,7 +213,7 @@ export function RowsTable({
       </table>
       <div className="border-t border-line px-2 py-1.5">
         <Button size="sm" icon={Plus} onClick={() => add()}>
-          Add row
+          Add variant
         </Button>
       </div>
     </div>

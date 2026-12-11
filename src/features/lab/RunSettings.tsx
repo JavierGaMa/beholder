@@ -341,7 +341,7 @@ export function RunRecipe({
         <Link />
         <Step
           icon={LogIn}
-          title="Sign in"
+          title="Starts signed in"
           value={value.setup ? (testName(value.setup).split("/").pop() ?? value.setup) : "Off"}
           on={Boolean(value.setup)}
           open={open === "signin"}

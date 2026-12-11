@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { HttpExchange, RoutedTo } from "../../store/types";
 
 vi.stubGlobal("window", {});
@@ -47,7 +48,11 @@ function row(ex: HttpExchange, hideDomain = false) {
 }
 
 function detail(ex: HttpExchange) {
-  return renderToStaticMarkup(<DetailPane ex={ex} onClose={() => {}} />);
+  return renderToStaticMarkup(
+    <QueryClientProvider client={new QueryClient()}>
+      <DetailPane ex={ex} onClose={() => {}} />
+    </QueryClientProvider>,
+  );
 }
 
 describe("routed request marks", () => {

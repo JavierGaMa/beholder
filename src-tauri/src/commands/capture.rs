@@ -43,6 +43,16 @@ pub(crate) async fn retry_companion_stops(app: tauri::AppHandle) {
     }
 }
 
+pub(crate) async fn ensure_capture(app: &tauri::AppHandle, serial: &str) -> Result<Option<u16>, String> {
+    let state = app.try_state::<AppState>().ok_or("app state is not ready")?;
+    let _capturing = state.capture_lock.lock().await;
+    let active = state.active_serial.lock().await.clone();
+    if state.proxy.lock().await.is_some() && active.as_deref() == Some(serial) {
+        return Ok(None);
+    }
+    start_capture(&state, app, serial, None, None, None).await.map(Some)
+}
+
 const COMPANION_RETRY: std::time::Duration = std::time::Duration::from_secs(3);
 
 async fn start_capture(

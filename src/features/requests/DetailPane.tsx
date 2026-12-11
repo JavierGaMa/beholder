@@ -12,6 +12,7 @@ import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { BodyView } from "./BodyView";
 import { StatusPill } from "./RequestRow";
 import { timingPhases } from "./timing";
+import { GuardInLab } from "../lab/GuardInLab";
 
 type Tab = "headers" | "cookies" | "body" | "timing";
 
@@ -193,6 +194,7 @@ export function DetailPane({ ex, onClose }: { ex: HttpExchange; onClose: () => v
           <span className="shrink-0 font-mono text-muted">{ex.request.method}</span>
           <span className="min-w-0 truncate font-mono text-[11px] text-muted/70">{ex.protocol}</span>
           <span className="flex-1" />
+          <GuardInLab method={ex.request.method} path={ex.request.path} />
           <CopyMenu ex={ex} />
           <IconButton title="Close" onClick={onClose}>
             <X size={14} />

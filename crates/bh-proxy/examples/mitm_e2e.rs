@@ -16,7 +16,15 @@ fn main() {
             rules.bypass = hosts("BH_BYPASS");
             rules.block = hosts("BH_BLOCK");
         }
-        let handle = bh_proxy::start_mitm_with_rules(
+        let stats = std::sync::Arc::new(bh_proxy::HostStats::default());
+        stats.guard.set(
+            hosts("BH_GUARD")
+                .iter()
+                .filter_map(|rule| rule.split_once(' '))
+                .map(|(method, path)| bh_proxy::GuardRule { method: method.into(), path: path.into(), host: None })
+                .collect(),
+        );
+        let handle = bh_proxy::start_mitm_with_stats(
             0,
             &ca,
             2_000_000,
@@ -26,6 +34,7 @@ fn main() {
                 enabled: false,
             },
             rules,
+            stats,
             Default::default(),
         )
         .await
