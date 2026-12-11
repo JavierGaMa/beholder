@@ -160,10 +160,71 @@ pub fn run_row(
     run_test(dir, program, &test, &vars, &out, serial, &mut progress, &mut |_| {})
 }
 
+fn unquote(value: &str) -> String {
+    value.trim().trim_matches('"').trim_matches('\'').to_string()
+}
+
+pub fn test_info(text: &str) -> Value {
+    let mut vars: Vec<(String, String, bool)> = Vec::new();
+    let mut add = |name: &str, default: String, secret: bool| {
+        if !vars.iter().any(|(n, _, _)| n == name) {
+            vars.push((name.to_string(), default, secret));
+        }
+    };
+    let mut in_vars = false;
+    let mut app = None;
+    for line in text.lines() {
+        if line == "vars:" {
+            in_vars = true;
+            continue;
+        }
+        if in_vars {
+            match line.strip_prefix("  ").and_then(|l| l.split_once(':')) {
+                Some((name, value)) if !name.starts_with(' ') && !name.trim().is_empty() => {
+                    let value = unquote(value);
+                    let secret = value.starts_with("{{secret:");
+                    add(name.trim(), if secret { String::new() } else { value }, secret);
+                    continue;
+                }
+                _ if line.starts_with(' ') || line.is_empty() => continue,
+                _ => in_vars = false,
+            }
+        }
+        if app.is_none() {
+            if let Some(rest) = line.trim_start().strip_prefix("- launch:") {
+                let pkg = unquote(rest);
+                if valid_package(&pkg) {
+                    app = Some(pkg);
+                }
+            }
+        }
+    }
+    let mut rest = text;
+    while let Some(at) = rest.find("{{var:") {
+        rest = &rest[at + 6..];
+        let end = rest.find("}}").unwrap_or(rest.len());
+        let inner = &rest[..end];
+        let (name, default) = inner.split_once("??").map(|(n, d)| (n.trim(), unquote(d))).unwrap_or((inner.trim(), String::new()));
+        if !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            add(name, default, false);
+        }
+    }
+    json!({
+        "vars": vars.into_iter().map(|(name, default, secret)| json!({ "name": name, "default": default, "secret": secret })).collect::<Vec<_>>(),
+        "app": app,
+    })
+}
+
 pub fn read(dir: &Path) -> Value {
     let mut paths = Vec::new();
     tests_under(dir, &dir.join(".argent").join("e2e"), &mut paths);
-    let tests: Vec<Value> = paths.iter().map(|path| json!({ "path": path, "last": last_run(&test_run_dir(dir, path)) })).collect();
+    let tests: Vec<Value> = paths
+        .iter()
+        .map(|path| {
+            let info = std::fs::read_to_string(dir.join(path)).map(|text| test_info(&text)).unwrap_or_else(|_| test_info(""));
+            json!({ "path": path, "last": last_run(&test_run_dir(dir, path)), "vars": info["vars"], "app": info["app"] })
+        })
+        .collect();
     let mut files: Vec<PathBuf> = std::fs::read_dir(dir.join("matrices"))
         .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
         .unwrap_or_default();
@@ -366,6 +427,22 @@ mod tests {
         assert!(run_row(&dir, &program, "../add.toml", "one", None, |_| {}).is_err());
         assert!(run_row(&dir, &program, "add.toml", "missing", None, |_| {}).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_test_declares_its_vars_defaults_and_app() {
+        let text = "version: 2\nvars:\n  category: \"1\"\n  password: \"{{secret:PW}}\"\nrequires:\n  platform: android\nsteps:\n  - launch: com.example.app\n  - tap: { id: \"cat_{{var:category}}\" }\n  - tap: { id: \"p_{{var:product ?? 0}}\" }\n  - type: { text: \"{{var:category}}\" }\n";
+        let info = test_info(text);
+        assert_eq!(
+            info["vars"],
+            json!([
+                { "name": "category", "default": "1", "secret": false },
+                { "name": "password", "default": "", "secret": true },
+                { "name": "product", "default": "0", "secret": false },
+            ])
+        );
+        assert_eq!(info["app"], "com.example.app");
+        assert_eq!(test_info("steps: []\n"), json!({ "vars": [], "app": null }));
     }
 
     #[test]
