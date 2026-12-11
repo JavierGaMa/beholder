@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ancestorIds, countNodes, defaultExpanded, filterTree, findNode, nodeAt, shortClass, shortId, visibleRows, withIds } from "./tree";
+import { ancestorIds, compactTree, countNodes, defaultExpanded, filterTree, findNode, nodeAt, nodeKind, shortClass, shortId, visibleRows, withIds } from "./tree";
 import type { UiNode } from "./types";
 
 function node(partial: Partial<UiNode>, children: UiNode[] = []): UiNode {
@@ -135,5 +135,29 @@ describe("screen picking", () => {
   it("lists the ancestors to expand for a node", () => {
     expect(ancestorIds("0.1.0")).toEqual(["0", "0.1"]);
     expect(ancestorIds("0")).toEqual([]);
+  });
+});
+
+describe("compact tree", () => {
+  it("lifts the children of empty wrappers and keeps nodes that say something", () => {
+    const roots = withIds([
+      node({ class: "android.widget.FrameLayout" }, [
+        node({ class: "android.view.ViewGroup" }, [node({ class: "android.widget.TextView", text: "Hello" }), node({ class: "android.view.ViewGroup", clickable: true }, [node({ class: "android.widget.ImageView" })])]),
+      ]),
+    ]);
+    const compact = compactTree(roots);
+    expect(compact.map((n) => n.text || shortClass(n.class))).toEqual(["Hello", "ViewGroup"]);
+    expect(compact[1].children).toEqual([]);
+    expect(compact[0].id).toBe("0.0.0");
+  });
+
+  it("names the kind of each node", () => {
+    const [text, button, input, list] = withIds([
+      node({ class: "android.widget.TextView", text: "Hi" }),
+      node({ class: "android.view.ViewGroup", clickable: true }),
+      node({ class: "android.widget.EditText" }),
+      node({ class: "androidx.recyclerview.widget.RecyclerView", scrollable: true }),
+    ]);
+    expect([text, button, input, list].map(nodeKind)).toEqual(["text", "button", "input", "list"]);
   });
 });

@@ -106,3 +106,27 @@ export function ancestorIds(id: string): string[] {
   const parts = id.split(".");
   return parts.slice(0, -1).map((_, i) => parts.slice(0, i + 1).join("."));
 }
+
+export function meaningful(node: TreeNode): boolean {
+  return Boolean(node.text || node.contentDesc || node.resourceId || node.clickable || node.scrollable || node.checked || node.focused);
+}
+
+export function compactTree(nodes: TreeNode[]): TreeNode[] {
+  return nodes.flatMap((node) => {
+    const children = compactTree(node.children);
+    return meaningful(node) ? [{ ...node, children }] : children;
+  });
+}
+
+export type NodeKind = "text" | "button" | "input" | "image" | "list" | "toggle" | "view";
+
+export function nodeKind(node: TreeNode): NodeKind {
+  const name = shortClass(node.class).toLowerCase();
+  if (name.includes("edittext") || name.includes("input")) return "input";
+  if (node.scrollable || /recycler|listview|scrollview|pager/.test(name)) return "list";
+  if (/switch|checkbox|radio|toggle/.test(name)) return "toggle";
+  if (name.includes("button") || node.clickable) return "button";
+  if (/image|svg/.test(name)) return "image";
+  if (name.includes("text") || node.text) return "text";
+  return "view";
+}

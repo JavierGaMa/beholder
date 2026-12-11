@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
-import { ChevronDown, ChevronRight, Copy, RefreshCw, Search, TextCursorInput } from "lucide-react";
+import { ChevronDown, ChevronRight, Copy, Image, List, MousePointerClick, RefreshCw, Search, Square, TextCursorInput, ToggleLeft, Type } from "lucide-react";
+import { Toggle } from "../../components/ui/Toggle";
 import { Button } from "../../components/ui/Button";
 import { ErrorBox } from "../../components/ui/ErrorBox";
 import { Input } from "../../components/ui/Input";
@@ -11,21 +12,32 @@ import { useUiTree } from "../../queries/uitree";
 import { useTraffic } from "../../store/traffic";
 import {
   ancestorIds,
+  compactTree,
   countNodes,
   defaultExpanded,
   filterTree,
   findNode,
   formatBounds,
   nodeAt,
+  nodeKind,
   rowLabel,
   shortClass,
   shortId,
   visibleRows,
   withIds,
 } from "./tree";
+import type { NodeKind } from "./tree";
 import type { TreeNode, UiScreen } from "./types";
 
-const INDENT = 14;
+const KIND_ICON: Record<NodeKind, React.ComponentType<{ size?: number; className?: string }>> = {
+  text: Type,
+  button: MousePointerClick,
+  input: TextCursorInput,
+  image: Image,
+  list: List,
+  toggle: ToggleLeft,
+  view: Square,
+};
 
 function copyText(value: string, message: string) {
   navigator.clipboard.writeText(value).then(
@@ -34,36 +46,12 @@ function copyText(value: string, message: string) {
   );
 }
 
-function Flags({ node }: { node: TreeNode }) {
-  const flags = [
-    node.clickable && "clickable",
-    node.scrollable && "scrollable",
-    node.focused && "focused",
-    node.checked && "checked",
-    !node.enabled && "disabled",
-  ].filter(Boolean) as string[];
-  return (
-    <span className="flex shrink-0 gap-1">
-      {flags.map((flag) => (
-        <span
-          key={flag}
-          className={clsx(
-            "rounded-[5px] bg-surface-2 px-1.5 py-0.5 text-[10px] ring-1 ring-line",
-            flag === "disabled" ? "text-danger" : "text-accent",
-          )}
-        >
-          {flag}
-        </span>
-      ))}
-    </span>
-  );
-}
-
 function Row({
   node,
   depth,
   open,
   selected,
+  hovered,
   onToggle,
   onSelect,
   onHover,
@@ -72,42 +60,57 @@ function Row({
   depth: number;
   open: boolean;
   selected: boolean;
+  hovered: boolean;
   onToggle: () => void;
   onSelect: () => void;
   onHover: (id: string | null) => void;
 }) {
   const branch = node.children.length > 0;
-  const label = rowLabel(node);
+  const kind = nodeKind(node);
+  const Icon = KIND_ICON[kind];
+  const title = node.text || node.contentDesc;
+  const id = shortId(node.resourceId);
   return (
     <div
       data-node={node.id}
+      role="treeitem"
+      aria-selected={selected}
+      aria-expanded={branch ? open : undefined}
       onMouseEnter={() => onHover(node.id)}
       onMouseLeave={() => onHover(null)}
       className={clsx(
-        "flex items-center gap-1 rounded-[6px] pr-2 text-[12px]",
-        selected ? "bg-surface-2 ring-1 ring-line" : "hover:bg-surface-2/60",
+        "flex h-7 items-stretch rounded-[6px] pr-2 text-[12px]",
+        selected ? "bg-accent/[0.12] shadow-[inset_2px_0_0_var(--accent)]" : hovered ? "bg-surface-2" : "hover:bg-surface-2/60",
       )}
-      style={{ paddingLeft: depth * INDENT + 4 }}
     >
+      {Array.from({ length: depth }, (_, i) => (
+        <span key={i} className="w-3 shrink-0 border-l border-line/70 first:ml-[11px]" aria-hidden="true" />
+      ))}
       <button
         type="button"
         onClick={onToggle}
         disabled={!branch}
+        tabIndex={-1}
         aria-label={open ? "Collapse" : "Expand"}
-        className={clsx("flex h-6 w-4 shrink-0 items-center justify-center text-muted", !branch && "invisible")}
+        className={clsx("flex w-5 shrink-0 items-center justify-center text-muted hover:text-txt", !branch && "invisible")}
       >
         {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
       </button>
-      <button
-        type="button"
-        onClick={onSelect}
-        aria-pressed={selected}
-        className="flex min-w-0 flex-1 items-center gap-2 py-1 text-left"
-      >
-        <span className="shrink-0 font-semibold text-txt">{shortClass(node.class)}</span>
-        {label && <span className="min-w-0 truncate font-mono text-[11px] text-muted">{label}</span>}
+      <button type="button" onClick={onSelect} className="flex min-w-0 flex-1 items-center gap-2 text-left">
+        <Icon size={13} className={clsx("shrink-0", kind === "button" || kind === "input" ? "text-accent" : "text-muted")} />
+        {title ? (
+          <span className="min-w-0 truncate text-txt">{title}</span>
+        ) : id ? (
+          <span className="min-w-0 truncate font-mono text-[11px] text-txt/85">{id}</span>
+        ) : (
+          <span className="min-w-0 truncate text-muted">{shortClass(node.class)}</span>
+        )}
+        {title && id && <span className="min-w-0 shrink-[2] truncate font-mono text-[11px] text-muted">{id}</span>}
         <span className="flex-1" />
-        <Flags node={node} />
+        {(title || id) && <span className="shrink-0 text-[11px] text-muted/80">{shortClass(node.class)}</span>}
+        {!node.enabled && <span className="shrink-0 text-[11px] text-danger">disabled</span>}
+        {node.checked && <span className="shrink-0 text-[11px] text-accent">checked</span>}
+        {branch && !open && <span className="shrink-0 rounded-full bg-surface-2 px-1.5 text-[10px] text-muted ring-1 ring-line">{countNodes(node.children)}</span>}
       </button>
     </div>
   );
@@ -239,25 +242,39 @@ export function UiTreeView() {
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [selected, setSelected] = useState<string | null>(null);
   const [hover, setHover] = useState<string | null>(null);
+  const [layout, setLayout] = useState(false);
   const treeRef = useRef<HTMLDivElement>(null);
 
   const roots = useMemo(() => withIds(query.data?.roots ?? []), [query.data]);
   const screen = query.data?.screen ?? null;
   const filtering = filter.trim().length > 0;
-  const shown = useMemo(() => filterTree(roots, filter), [roots, filter]);
+  const base = useMemo(() => (layout ? roots : compactTree(roots)), [roots, layout]);
+  const shown = useMemo(() => filterTree(base, filter), [base, filter]);
+  const listed = useMemo(() => {
+    const ids = new Set<string>();
+    const walk = (list: TreeNode[]) => list.forEach((n) => (ids.add(n.id), walk(n.children)));
+    walk(base);
+    return ids;
+  }, [base]);
+  const visible = (id: string) => [id, ...ancestorIds(id).reverse()].find((candidate) => listed.has(candidate)) ?? null;
   const rows = useMemo(() => visibleRows(shown, expanded, filtering), [shown, expanded, filtering]);
   const current = findNode(roots, selected);
   const hovered = findNode(roots, hover);
+  const hoveredRow = hover ? visible(hover) : null;
 
   function pick(node: TreeNode) {
+    const id = visible(node.id) ?? node.id;
     setFilter("");
-    setExpanded((prev) => new Set([...prev, ...ancestorIds(node.id)]));
-    setSelected(node.id);
-    requestAnimationFrame(() => treeRef.current?.querySelector(`[data-node="${node.id}"]`)?.scrollIntoView({ block: "center" }));
+    setExpanded((prev) => new Set([...prev, ...ancestorIds(id)]));
+    setSelected(id);
+    requestAnimationFrame(() => treeRef.current?.querySelector(`[data-node="${id}"]`)?.scrollIntoView({ block: "nearest" }));
   }
 
   useEffect(() => {
-    setExpanded(defaultExpanded(roots));
+    setExpanded(defaultExpanded(base, layout ? 3 : Infinity));
+  }, [base, layout]);
+
+  useEffect(() => {
     setSelected(null);
   }, [roots]);
 
@@ -296,9 +313,16 @@ export function UiTreeView() {
           />
         </div>
         {roots.length > 0 && (
-          <span className="ml-auto font-mono text-[11px] text-muted">
-            {filtering ? `${countNodes(shown)} of ${countNodes(roots)}` : countNodes(roots)} nodes
-          </span>
+          <>
+            <label className="ml-auto flex items-center gap-2 text-[12px] text-muted" title="Also list the containers that have no text, id or action">
+              Show layout
+              <Toggle checked={layout} onChange={setLayout} label="Show layout containers" />
+            </label>
+            <span className="font-mono text-[11px] text-muted">
+              {filtering ? `${countNodes(shown)} of ${countNodes(base)}` : countNodes(base)}
+              {layout ? "" : ` of ${countNodes(roots)}`} nodes
+            </span>
+          </>
         )}
       </div>
 
@@ -312,7 +336,7 @@ export function UiTreeView() {
         />
       ) : (
         <div className="flex min-h-0 flex-1">
-          <div ref={treeRef} className="min-w-0 flex-1 overflow-auto px-3 py-3" role="tree" aria-label="UI tree">
+          <div ref={treeRef} className="min-w-0 flex-1 overflow-auto px-2 py-2" role="tree" aria-label="UI tree">
             {rows.length === 0 && <p className="px-2 py-3 text-[12px] text-muted">No node matches this filter.</p>}
             {rows.map(({ node, depth }) => (
               <Row
@@ -321,6 +345,7 @@ export function UiTreeView() {
                 depth={depth}
                 open={filtering || expanded.has(node.id)}
                 selected={node.id === selected}
+                hovered={node.id === hoveredRow}
                 onToggle={() => toggle(node.id)}
                 onSelect={() => setSelected(node.id)}
                 onHover={setHover}
