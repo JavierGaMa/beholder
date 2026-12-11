@@ -167,6 +167,16 @@ fn blocked() -> Response<Body> {
     res
 }
 
+fn guarded() -> Response<Body> {
+    let mut res = Response::new(Body::from("blocked by the Beholder Lab guard"));
+    *res.status_mut() = StatusCode::FORBIDDEN;
+    res
+}
+
+fn guard_host(uri: &hudsucker::hyper::Uri, headers: &HeaderMap) -> String {
+    request_host(uri, headers).unwrap_or_default()
+}
+
 fn bypasses_intercept(
     uri: &hudsucker::hyper::Uri,
     metro: MetroBypass,
@@ -441,6 +451,19 @@ impl HttpHandler for RecordingHttpHandler {
                 routed: forward.as_ref().map(|f| f.routed.clone()),
             },
         });
+
+        let guarded_line = match forward {
+            None => self.shared.host_stats.guard.check(&parts.method.to_string(), &guard_host(&uri, &parts.headers), uri.path()),
+            Some(_) => None,
+        };
+        if let Some(line) = guarded_line {
+            self.shared.sink.emit(TrafficEvent::ExchangeFailed {
+                id,
+                error: format!("blocked by the Lab guard: {line}"),
+            });
+            self.bypassing = true;
+            return guarded().into();
+        }
 
         let route_failure = forward.as_ref().and_then(|f| f.failure);
         if !request_failed && route_failure.is_none() && is_websocket_upgrade(&parts.headers) {
