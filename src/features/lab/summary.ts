@@ -1,4 +1,4 @@
-import type { LabMatrix, LabRow, LabRunning, LabTest } from "./types";
+import type { LabMatrix, LabRow, LabRun, LabRunning, LabStep, LabTest, LabVar } from "./types";
 
 export type RowState = "pass" | "fail" | "running" | "queued" | "never";
 
@@ -58,23 +58,35 @@ export function groupTests(tests: LabTest[]): TestGroup[] {
   return [...groups.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([folder, tests]) => ({ folder, tests }));
 }
 
-export function formatVars(vars: Record<string, string> | undefined): string {
-  return Object.entries(vars ?? {})
-    .map(([name, value]) => `${name}=${value}`)
-    .join("\n");
-}
-
-export function parseVars(text: string): Record<string, string> {
-  const vars: Record<string, string> = {};
-  for (const line of text.split("\n")) {
-    const at = line.indexOf("=");
-    if (at <= 0) continue;
-    const name = line.slice(0, at).trim();
-    if (name) vars[name] = line.slice(at + 1).trim();
-  }
-  return vars;
-}
-
 export function isRunActive(running: LabRunning | null): running is LabRunning {
   return Boolean(running && !running.done);
+}
+
+export function varColumns(test: LabTest | undefined, rows: LabRow[]): LabVar[] {
+  const columns = [...(test?.vars ?? [])];
+  for (const row of rows) {
+    for (const name of Object.keys(row.vars ?? {})) {
+      if (!columns.some((c) => c.name === name)) columns.push({ name, default: "", secret: false });
+    }
+  }
+  return columns;
+}
+
+export function usedValues(rows: LabRow[], name: string): string[] {
+  return [...new Set(rows.map((r) => r.vars?.[name]).filter((v): v is string => Boolean(v)))].sort();
+}
+
+export function nextRowName(rows: LabRow[]): string {
+  const taken = new Set(rows.map((r) => r.name));
+  let n = rows.length + 1;
+  while (taken.has(`row-${n}`)) n += 1;
+  return `row-${n}`;
+}
+
+export function failedStep(run: LabRun | null): LabStep | null {
+  return run?.steps?.find((s) => s.status === "fail") ?? null;
+}
+
+export function lastRunOf(rows: LabRow[]): LabRun | null {
+  return rows.reduce<LabRun | null>((latest, row) => (row.last && (!latest || row.last.startedAt > latest.startedAt) ? row.last : latest), null);
 }

@@ -3,8 +3,8 @@ import { Button } from "../../components/ui/Button";
 import { Input } from "../../components/ui/Input";
 import { Modal } from "../../components/ui/Modal";
 import { Select } from "../../components/ui/Select";
-import { formatVars, parseVars, testName } from "./summary";
-import type { LabRow, LabTest } from "./types";
+import { testName } from "./summary";
+import type { LabTest } from "./types";
 
 function DialogShell({
   title,
@@ -93,43 +93,6 @@ export function NewTestDialog({
       <Input label="Path under .argent/e2e" mono autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="app/auth/login" />
       <Input label="App package it launches (optional)" mono value={app} onChange={(e) => setApp(e.target.value)} placeholder="com.example.app" />
       <p className="text-[11px] text-muted">Creates an empty Argent e2e file. Record its steps with Argent, or edit it in your editor.</p>
-    </DialogShell>
-  );
-}
-
-export function RowDialog({
-  row,
-  taken,
-  onClose,
-  onSave,
-}: {
-  row: LabRow | null;
-  taken: string[];
-  onClose: () => void;
-  onSave: (name: string, vars: Record<string, string>) => void;
-}) {
-  const [name, setName] = useState(row?.name ?? "");
-  const [vars, setVars] = useState(formatVars(row?.vars));
-  const clash = name !== row?.name && taken.includes(name);
-  return (
-    <DialogShell
-      title={row ? `Edit ${row.name}` : "New row"}
-      submitLabel="Save"
-      onClose={onClose}
-      onSubmit={() => onSave(name, parseVars(vars))}
-      disabled={!NAME.test(name) || clash}
-    >
-      <Input label="Row name" mono autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="spanish" />
-      {clash && <p className="text-[11px] text-danger">Another row already has this name.</p>}
-      <label className="flex flex-col gap-1">
-        <span className="text-[11px] leading-none text-muted">Vars, one NAME=value per line</span>
-        <textarea
-          className="focus-ring min-h-[110px] rounded-[8px] bg-surface-2 px-3 py-2 font-mono text-[12px] text-txt"
-          value={vars}
-          onChange={(e) => setVars(e.target.value)}
-          placeholder={"lang=es\nproduct=3"}
-        />
-      </label>
     </DialogShell>
   );
 }

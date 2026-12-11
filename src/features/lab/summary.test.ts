@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { formatVars, groupTests, matrixName, matrixStats, parseVars, rowState, testState } from "./summary";
-import type { LabMatrix, LabRun, LabRunning } from "./types";
+import { failedStep, groupTests, lastRunOf, matrixName, matrixStats, nextRowName, rowState, testState, usedValues, varColumns } from "./summary";
+import type { LabMatrix, LabRow, LabRun, LabRunning } from "./types";
 
 const run = (ok: boolean, durationMs: number): LabRun => ({ ok, passed: 1, failed: ok ? 0 : 1, errored: 0, skipped: 0, startedAt: 0, durationMs });
 
@@ -41,8 +41,27 @@ describe("lab summary", () => {
     expect(testState(tests[1], null)).toBe("never");
   });
 
-  it("round-trips row vars through the editor text", () => {
-    expect(parseVars("lang = es\n\nbad line\n=x\nurl=https://a.b/?q=1")).toEqual({ lang: "es", url: "https://a.b/?q=1" });
-    expect(formatVars({ lang: "es", n: "2" })).toBe("lang=es\nn=2");
+  it("builds one column per var the test declares, then vars only rows use", () => {
+    const test = { path: "t.yaml", last: null, vars: [{ name: "category", default: "1", secret: false }] };
+    const rows: LabRow[] = [
+      { name: "a", vars: { category: "2", extra: "x" }, last: null },
+      { name: "b", vars: { category: "2" }, last: null },
+      { name: "c", vars: { category: "5" }, last: null },
+    ];
+    expect(varColumns(test, rows).map((c) => c.name)).toEqual(["category", "extra"]);
+    expect(usedValues(rows, "category")).toEqual(["2", "5"]);
+    expect(nextRowName([{ name: "row-4", last: null }, { name: "x", last: null }, { name: "y", last: null }])).toBe("row-5");
+  });
+
+  it("finds the failing step and the latest run", () => {
+    const failing: LabRun = { ...run(false, 1), startedAt: 5, steps: [
+      { index: 0, kind: "tap", status: "pass" },
+      { index: 1, kind: "await", target: "home", status: "fail" },
+      { index: 2, kind: "tap", target: "later", status: "skip" },
+    ] };
+    expect(failedStep(failing)?.target).toBe("home");
+    expect(failedStep({ ...run(false, 1), steps: [{ index: 0, kind: "tap", status: "skip" }] })).toBeNull();
+    expect(failedStep(run(true, 1))).toBeNull();
+    expect(lastRunOf(matrix.rows!.concat({ name: "d", last: failing }))).toBe(failing);
   });
 });

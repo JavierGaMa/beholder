@@ -6,6 +6,8 @@ export interface LabStep {
   status: string;
   durationMs?: number;
   shutdown?: boolean;
+  reason?: string;
+  artifacts?: { screen?: string };
 }
 
 export interface LabRun {
@@ -44,9 +46,17 @@ export interface LabMatrix {
   run?: LabRunOptions;
 }
 
+export interface LabVar {
+  name: string;
+  default: string;
+  secret: boolean;
+}
+
 export interface LabTest {
   path: string;
   last: LabRun | null;
+  vars?: LabVar[];
+  app?: string | null;
 }
 
 export interface LabRunning {

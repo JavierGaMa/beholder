@@ -100,6 +100,18 @@ pub fn lab_open(agent: State<'_, AgentState>, path: String) -> Result<(), String
 }
 
 #[tauri::command]
+pub fn lab_artifact(agent: State<'_, AgentState>, path: String) -> Result<String, String> {
+    use base64::Engine;
+    let dir = lab_dir(&agent.store)?.canonicalize().map_err(|e| e.to_string())?;
+    let file = Path::new(&path).canonicalize().map_err(|e| format!("{path}: {e}"))?;
+    if !file.starts_with(&dir) || file.extension().is_none_or(|ext| ext != "png") {
+        return Err(format!("{path} is not an image inside the lab folder"));
+    }
+    let bytes = std::fs::read(&file).map_err(|e| format!("{path}: {e}"))?;
+    Ok(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+}
+
+#[tauri::command]
 pub fn lab_stop(agent: State<'_, AgentState>) -> Result<(), String> {
     let mut pid = None;
     agent.store.update_lab_run(|r| {
