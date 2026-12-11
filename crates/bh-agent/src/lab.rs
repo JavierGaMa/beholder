@@ -254,6 +254,72 @@ pub fn read(dir: &Path) -> Value {
     json!({ "dir": dir.display().to_string(), "tests": tests, "matrices": matrices, "problems": problems })
 }
 
+fn run_summary(last: &Value) -> Value {
+    if last.is_null() {
+        return Value::Null;
+    }
+    let failures: Vec<Value> = last["steps"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|step| step["status"] == "fail" || step["status"] == "error")
+        .map(|step| {
+            json!({
+                "index": step["index"],
+                "kind": step["kind"],
+                "target": step["target"],
+                "reason": step["reason"],
+                "shutdown": step["shutdown"].as_bool().unwrap_or(false),
+                "screen": step["artifacts"]["screen"],
+            })
+        })
+        .collect();
+    let mut summary = json!({ "failures": failures });
+    for key in ["ok", "passed", "failed", "skipped", "errored", "shutdownFailed", "durationMs", "startedAt", "device", "vars"] {
+        if !last[key].is_null() {
+            summary[key] = last[key].clone();
+        }
+    }
+    summary
+}
+
+pub fn summarize(lab: &mut Value) {
+    for test in lab["tests"].as_array_mut().into_iter().flatten() {
+        test["last"] = run_summary(&test["last"]);
+    }
+    for matrix in lab["matrices"].as_array_mut().into_iter().flatten() {
+        for row in matrix["rows"].as_array_mut().into_iter().flatten() {
+            row["last"] = run_summary(&row["last"]);
+        }
+    }
+}
+
+pub fn run_detail(lab: &Value, matrix: Option<&str>, row: Option<&str>, test: Option<&str>) -> Result<Value, String> {
+    if let Some(test) = test {
+        return lab["tests"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|t| t["path"] == test)
+            .map(|t| t["last"].clone())
+            .ok_or(format!("no test {test} in the lab"));
+    }
+    let row = row.ok_or("pass row or test")?;
+    let found: Vec<&Value> = lab["matrices"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|m| matrix.is_none_or(|f| m["file"] == f || m["file"] == format!("matrices/{f}") || m["file"] == format!("matrices/{f}.toml")))
+        .flat_map(|m| m["rows"].as_array().into_iter().flatten())
+        .filter(|r| r["name"] == row)
+        .collect();
+    match found.as_slice() {
+        [one] => Ok(one["last"].clone()),
+        [] => Err(format!("no row {row} in the lab")),
+        _ => Err(format!("row {row} is in more than one matrix, pass matrix")),
+    }
+}
+
 fn edit_matrix(dir: &Path, file: &str, change: impl FnOnce(&mut DocumentMut) -> Result<(), String>) -> Result<(), String> {
     let (rel, path) = matrix_path(dir, file)?;
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{rel}: {e}"))?;
@@ -401,6 +467,38 @@ mod tests {
         assert_eq!(lab["matrices"][0]["rows"][0]["vars"]["product"], "0");
         assert_eq!(lab["problems"][0]["file"], "matrices/broken.toml");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn summary_keeps_counts_and_failed_steps_and_detail_returns_the_full_run() {
+        let last = json!({
+            "ok": false, "passed": 1, "failed": 1, "skipped": 1, "device": "emulator-5554",
+            "steps": [
+                { "index": 0, "kind": "tap", "status": "pass" },
+                { "index": 1, "kind": "await", "status": "fail", "target": "visible id=x", "reason": "no element", "artifacts": { "screen": "/s.png" } },
+                { "index": 2, "kind": "tap", "status": "skip" }
+            ]
+        });
+        let full = json!({
+            "tests": [{ "path": "t.yaml", "last": null }],
+            "matrices": [
+                { "file": "matrices/a.toml", "rows": [{ "name": "one", "last": last }] },
+                { "file": "matrices/b.toml", "rows": [{ "name": "one", "last": null }, { "name": "two", "last": null }] }
+            ]
+        });
+        let mut lab = full.clone();
+        summarize(&mut lab);
+        let summary = &lab["matrices"][0]["rows"][0]["last"];
+        assert_eq!(summary["failed"], 1);
+        assert!(summary.get("steps").is_none());
+        assert_eq!(summary["failures"], json!([{ "index": 1, "kind": "await", "target": "visible id=x", "reason": "no element", "shutdown": false, "screen": "/s.png" }]));
+        assert_eq!(lab["matrices"][1]["rows"][0]["last"], Value::Null);
+        assert_eq!(run_detail(&full, Some("a"), Some("one"), None).unwrap()["steps"].as_array().unwrap().len(), 3);
+        assert!(run_detail(&full, None, Some("one"), None).unwrap_err().contains("more than one matrix"));
+        assert_eq!(run_detail(&full, None, Some("two"), None).unwrap(), Value::Null);
+        assert!(run_detail(&full, None, Some("nope"), None).is_err());
+        assert_eq!(run_detail(&full, None, None, Some("t.yaml")).unwrap(), Value::Null);
+        assert!(run_detail(&full, None, None, None).is_err());
     }
 
     #[test]

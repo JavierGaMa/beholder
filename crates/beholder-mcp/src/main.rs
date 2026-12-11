@@ -116,15 +116,33 @@ fn tools_descriptor() -> Value {
             },
             {
                 "name": "beholder_lab",
-                "description": "The test lab folder set under [lab] in config.toml: its Argent e2e tests and its test matrices (matrices/*.toml, each with a test, an app and rows of vars). Run a row with `argent e2e run <test> --var NAME=value`.",
-                "inputSchema": { "type": "object", "properties": {} }
+                "description": "The test lab folder set under [lab] in config.toml: its Argent e2e tests and its test matrices (matrices/*.toml, each with a test, an app and rows of vars), each with a summary of its last run (counts and failed steps with reason and screenshot). Pass row (and matrix when the row name repeats) or test to get every step of that last run. Run a row with `argent e2e run <test> --var NAME=value`.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "matrix": { "type": "string", "description": "matrix file, e.g. advisor-oe-plp" },
+                        "row": { "type": "string" },
+                        "test": { "type": "string", "description": "test path, e.g. .argent/e2e/app/flow.yaml" }
+                    }
+                }
             },
             {
                 "name": "beholder_screenmap",
-                "description": "Screen map of an app, built from taps and screen views and grown across capture sessions: its screens, the element tapped for each transition, elements tapped and not tapped per screen, the steps to reach each screen, and the folder holding the screenshots. Defaults to the live app, or pass app for another mapped app.",
+                "description": "Screen map of an app, built from taps and screen views and grown across capture sessions: its screens with the path of each screenshot (shot), the element tapped for each transition, elements tapped and not tapped per screen, and the steps from launch to each screen whose path is known. Defaults to the live app, or pass app for another mapped app; an app with no map is an error.",
                 "inputSchema": {
                     "type": "object",
                     "properties": { "app": { "type": "string" } }
+                }
+            },
+            {
+                "name": "beholder_uitree",
+                "description": "Current UI tree of a device screen: one line per meaningful node (class, resource id, text, content description, normalized tap point @(x,y) and flags), indented by nesting. Defaults to the target selected in Beholder, or pass serial. Pass screenshot=true to also save a PNG of the screen and get its path.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "serial": { "type": "string" },
+                        "screenshot": { "type": "boolean", "default": false }
+                    }
                 }
             },
             {
@@ -158,6 +176,21 @@ async fn handle_message(method: &str, params: Option<Value>) -> Result<Value, Va
             }
         }
         _ => Err(json!({ "code": -32601, "message": "method_not_found" })),
+    }
+}
+
+fn query_path(path: &str, args: &Value, keys: &[&str]) -> String {
+    let pairs: Vec<String> = keys
+        .iter()
+        .filter_map(|key| {
+            let value = args.get(*key).and_then(Value::as_str).filter(|v| !v.is_empty())?;
+            Some(format!("{key}={}", encode(value)))
+        })
+        .collect();
+    if pairs.is_empty() {
+        path.to_string()
+    } else {
+        format!("{path}?{}", pairs.join("&"))
     }
 }
 
@@ -240,7 +273,15 @@ async fn tool_call(name: &str, args: &Value) -> Result<String, String> {
             });
             api_post("/db/query", &payload).await.map(|v| v.to_string())
         }
-        "beholder_lab" => api_get("/lab").await.map(|v| v.to_string()),
+        "beholder_lab" => api_get(&query_path("/lab", args, &["matrix", "row", "test"])).await.map(|v| v.to_string()),
+        "beholder_uitree" => {
+            let mut path = query_path("/uitree", args, &["serial"]);
+            if args.get("screenshot").and_then(Value::as_bool) == Some(true) {
+                path.push(if path.contains('?') { '&' } else { '?' });
+                path.push_str("screenshot=true");
+            }
+            api_get(&path).await.map(|v| v.to_string())
+        }
         "beholder_db_pull" => {
             let field = |name: &str| args.get(name).and_then(Value::as_str).filter(|s| !s.is_empty());
             let (Some(serial), Some(pkg)) = (field("serial"), field("pkg")) else {
@@ -491,10 +532,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tools_list_has_fourteen_tools() {
+    async fn tools_list_has_fifteen_tools() {
         let res = handle_message("tools/list", None).await.unwrap();
         let tools = res["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 14);
+        assert_eq!(tools.len(), 15);
         let names: Vec<&str> = tools
             .iter()
             .filter_map(|t| t.get("name").and_then(Value::as_str))
@@ -514,6 +555,7 @@ mod tests {
             "beholder_lab",
             "beholder_screenmap",
             "beholder_screenmaps",
+            "beholder_uitree",
         ] {
             assert!(names.contains(&expected), "missing tool: {expected}");
         }
@@ -553,6 +595,16 @@ mod tests {
         assert_eq!(screenmap_path(&json!({})), "/screenmap");
         assert_eq!(screenmap_path(&json!({ "app": "" })), "/screenmap");
         assert_eq!(screenmap_path(&json!({ "app": "com.a b" })), "/screenmap?app=com.a%20b");
+    }
+
+    #[test]
+    fn query_path_encodes_present_args_only() {
+        assert_eq!(query_path("/lab", &json!({}), &["matrix", "row"]), "/lab");
+        assert_eq!(
+            query_path("/lab", &json!({ "matrix": "a b", "row": "", "test": "x" }), &["matrix", "row"]),
+            "/lab?matrix=a%20b"
+        );
+        assert_eq!(query_path("/lab", &json!({ "row": "one", "test": ".argent/e2e/t.yaml" }), &["row", "test"]), "/lab?row=one&test=.argent%2Fe2e%2Ft.yaml");
     }
 
     #[test]

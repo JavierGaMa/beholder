@@ -26,10 +26,25 @@ fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
     Some((read(16), read(20)))
 }
 
+pub fn save_screen(runner: &impl CommandRunner, serial: &str, file: &std::path::Path) -> Option<Vec<u8>> {
+    let out = runner.run_to_file(&["-s", serial, "exec-out", "screencap -p"], file).ok()?;
+    let bytes = if out.success { std::fs::read(file).ok() } else { None };
+    bytes.filter(|b| png_size(b).is_some())
+}
+
+pub fn read_tree(runner: &std::sync::Arc<bh_device::RealRunner>, serial: &str) -> Result<Vec<UiNode>, String> {
+    let xml = crate::taps::hierarchy_xml(runner, serial)?;
+    let roots = parse_tree(&xml);
+    if roots.is_empty() {
+        let raw: String = xml.trim().chars().take(500).collect();
+        return Err(format!("unreadable UI dump: {raw}"));
+    }
+    Ok(roots)
+}
+
 fn screen(runner: &impl CommandRunner, serial: &str) -> Option<Screen> {
     let file = std::env::temp_dir().join(format!("beholder-uitree-{}.png", std::process::id()));
-    let out = runner.run_to_file(&["-s", serial, "exec-out", "screencap -p"], &file).ok()?;
-    let bytes = if out.success { std::fs::read(&file).ok() } else { None };
+    let bytes = save_screen(runner, serial, &file);
     let _ = std::fs::remove_file(&file);
     let bytes = bytes?;
     let (width, height) = png_size(&bytes)?;
@@ -41,12 +56,7 @@ fn screen(runner: &impl CommandRunner, serial: &str) -> Option<Screen> {
 pub async fn ui_tree(state: State<'_, AppState>, serial: String) -> Result<UiSnapshot, String> {
     let runner = state.get_runner().await.map_err(|e| e.to_string())?;
     tokio::task::spawn_blocking(move || {
-        let xml = crate::taps::hierarchy_xml(&runner, &serial)?;
-        let roots = parse_tree(&xml);
-        if roots.is_empty() {
-            let raw: String = xml.trim().chars().take(500).collect();
-            return Err(format!("unreadable UI dump: {raw}"));
-        }
+        let roots = read_tree(&runner, &serial)?;
         let screen = screen(runner.as_ref(), &serial);
         Ok(UiSnapshot { roots, screen })
     })

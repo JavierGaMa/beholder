@@ -170,6 +170,8 @@ type ScreenmapOptions = Box<dyn Fn() -> bh_screenmap::Options + Send + Sync>;
 type RequestHook = Box<dyn Fn(&bh_core::types::HttpRequest) + Send + Sync>;
 type LabDir = Box<dyn Fn() -> Option<PathBuf> + Send + Sync>;
 type DbPuller = Box<dyn Fn(&str, &str, Option<&str>) -> Result<Value, String> + Send + Sync>;
+pub type UiTreeRead = (Vec<bh_screenmap::tree::UiNode>, Option<String>);
+type UiTreeReader = Box<dyn Fn(&str, bool) -> Result<UiTreeRead, String> + Send + Sync>;
 
 const SOURCE_TTL: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -380,6 +382,7 @@ pub struct AgentStore {
     screenmap_options: Mutex<ScreenmapOptions>,
     request_hook: Mutex<Option<RequestHook>>,
     db_puller: Mutex<Option<DbPuller>>,
+    ui_tree_reader: Mutex<Option<UiTreeReader>>,
     lab_dir: Mutex<Option<LabDir>>,
     lab_running: Mutex<Option<Value>>,
     screenmap_source: Mutex<Option<SourceRead>>,
@@ -403,6 +406,7 @@ impl AgentStore {
             screenmap_options: Mutex::new(Box::new(bh_screenmap::Options::default)),
             request_hook: Mutex::new(None),
             db_puller: Mutex::new(None),
+            ui_tree_reader: Mutex::new(None),
             lab_dir: Mutex::new(None),
             lab_running: Mutex::new(None),
             screenmap_source: Mutex::new(None),
@@ -488,6 +492,41 @@ impl AgentStore {
             self.register_database(serial, pkg, db, path);
         }
         Ok(result)
+    }
+
+    pub fn set_ui_tree_reader(
+        &self,
+        reader: impl Fn(&str, bool) -> Result<UiTreeRead, String> + Send + Sync + 'static,
+    ) {
+        *self.ui_tree_reader.lock().unwrap() = Some(Box::new(reader));
+    }
+
+    pub fn ui_tree(&self, serial: Option<&str>, screenshot: bool) -> Result<Value, String> {
+        let serial = match serial.filter(|s| !s.is_empty()) {
+            Some(serial) => serial.to_string(),
+            None => self
+                .focus
+                .lock()
+                .unwrap()
+                .serial
+                .clone()
+                .ok_or("no target selected in Beholder: pass serial")?,
+        };
+        let guard = self.ui_tree_reader.lock().unwrap();
+        let reader = guard.as_ref().ok_or("the UI tree is not available in this build")?;
+        let (roots, shot) = reader(&serial, screenshot)?;
+        drop(guard);
+        let mut packages: Vec<&str> = roots.iter().map(|n| n.package.as_str()).filter(|p| !p.is_empty()).collect();
+        packages.dedup();
+        let nodes = crate::format::ui_lines(&roots);
+        let mut out = json!({ "serial": serial, "packages": packages, "count": nodes.len(), "nodes": nodes });
+        if screenshot {
+            out["screenshot"] = match shot {
+                Some(shot) => Value::String(shot),
+                None => Value::String("screenshot failed: adb exec-out screencap -p returned no PNG".into()),
+            };
+        }
+        Ok(out)
     }
 
     pub fn set_screenmap_dir(&self, dir: PathBuf) {

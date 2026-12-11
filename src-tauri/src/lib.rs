@@ -71,6 +71,25 @@ pub fn run() {
                         .and_then(|files| serde_json::to_value(files).map_err(|e| e.to_string())),
                 });
             }
+            if let Ok(cache) = app.path().app_cache_dir() {
+                let shots = cache.join("uitree");
+                let runner: std::sync::OnceLock<Result<Arc<bh_device::RealRunner>, String>> = std::sync::OnceLock::new();
+                agent_store.set_ui_tree_reader(move |serial, screenshot| {
+                    let runner = runner
+                        .get_or_init(|| bh_device::RealRunner::discover().map(Arc::new).map_err(|e| e.to_string()))
+                        .clone()?;
+                    let roots = commands::uitree::read_tree(&runner, serial)?;
+                    let shot = screenshot
+                        .then(|| {
+                            std::fs::create_dir_all(&shots).ok()?;
+                            let file = shots.join(format!("{}.png", serial.replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', "_")));
+                            commands::uitree::save_screen(runner.as_ref(), serial, &file)?;
+                            Some(file.to_string_lossy().into_owned())
+                        })
+                        .flatten();
+                    Ok((roots, shot))
+                });
+            }
             if let Ok(dir) = app.path().app_local_data_dir() {
                 let config_dir = dir.clone();
                 agent_store.set_lab_dir(move || {

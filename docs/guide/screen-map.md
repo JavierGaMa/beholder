@@ -87,10 +87,12 @@ Taps made before the first screen view of a capture go to the saved screen whose
 
 ## Agents
 
-The agent bridge serves the map of an app, with the steps to reach each screen and the absolute folder of its screenshots:
+The agent bridge serves the map of an app, with the steps from launch to each screen whose path is known, the absolute folder of its screenshots, and the absolute path of each screen's screenshot in `shot` (null when none was taken):
 
 - `GET /screenmap` returns the live app, or the most recently mapped one when no capture runs
-- `GET /screenmap?app=<name>` returns that app. An app with no map returns an empty one
+- `GET /screenmap?app=<name>` returns that app. An app with no map is a 404 that names the mapped apps
 - `GET /screenmap/apps` returns `{ "apps": [...], "sessions": [...] }`: the mapped apps, newest first, and the most recent sessions
 
 Over MCP, `beholder_screenmap` takes an optional `app` and returns the same map, and `beholder_screenmaps` lists the mapped apps and sessions. Taps made by another tool, such as Argent, are recorded like any other.
+
+`beholder_uitree` (`GET /uitree`) reads the current UI tree of the selected target, or of `serial`. It returns one line per node that has an id, text, a content description or is clickable or scrollable, with its normalized tap point `@(x,y)`, indented by nesting. `screenshot=true` also saves a PNG of the screen and returns its path.

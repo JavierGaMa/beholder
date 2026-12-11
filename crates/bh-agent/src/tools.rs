@@ -53,11 +53,15 @@ pub const TOOL_CATALOG: &[ToolSpec] = &[
     },
     ToolSpec {
         name: "beholder_lab",
-        description: "The test lab folder set under [lab] in config.toml: its Argent e2e tests and its test matrices (matrices/*.toml, each with a test, an app and rows of vars). Run a row with `argent e2e run <test> --var NAME=value`.",
+        description: "The test lab folder set under [lab] in config.toml: its Argent e2e tests and its test matrices (matrices/*.toml, each with a test, an app and rows of vars), each with a summary of its last run (counts and failed steps with reason and screenshot). Pass row (and matrix when the row name repeats) or test to get every step of that last run. Run a row with `argent e2e run <test> --var NAME=value`.",
     },
     ToolSpec {
         name: "beholder_screenmap",
-        description: "Screen map of an app, built from taps and screen views and grown across capture sessions: its screens, the element tapped for each transition, elements tapped and not tapped per screen, the steps to reach each screen, and the folder holding the screenshots. Defaults to the live app, or pass app for another mapped app.",
+        description: "Screen map of an app, built from taps and screen views and grown across capture sessions: its screens with the path of each screenshot (shot), the element tapped for each transition, elements tapped and not tapped per screen, and the steps from launch to each screen whose path is known. Defaults to the live app, or pass app for another mapped app; an app with no map is an error.",
+    },
+    ToolSpec {
+        name: "beholder_uitree",
+        description: "Current UI tree of a device screen: one line per meaningful node (class, resource id, text, content description, normalized tap point @(x,y) and flags), indented by nesting. Defaults to the target selected in Beholder, or pass serial. Pass screenshot=true to also save a PNG of the screen and get its path.",
     },
     ToolSpec {
         name: "beholder_screenmaps",

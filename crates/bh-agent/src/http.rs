@@ -179,7 +179,7 @@ async fn handle(mut stream: TcpStream, store: Arc<AgentStore>, token: String) ->
     let body_text = String::from_utf8_lossy(&body_bytes).into_owned();
     let (status, body) = if !auth_ok {
         (401, json!({ "error": "unauthorized" }))
-    } else if method == "GET" && matches!(target.split('?').next(), Some("/screenmap" | "/screenmap/apps")) {
+    } else if method == "GET" && matches!(target.split('?').next(), Some("/screenmap" | "/screenmap/apps" | "/uitree" | "/lab")) {
         let store = store.clone();
         tokio::task::spawn_blocking(move || route(&store, &target))
             .await
@@ -285,10 +285,28 @@ fn route(store: &AgentStore, target: &str) -> (u16, Value) {
         "/focus" => (200, store.focus()),
         "/metrics" => (200, store.metrics_json()),
         "/lab" => match store.lab() {
-            Some(lab) => (200, lab),
+            Some(mut lab) => {
+                let param = |name: &str| query.get(name).map(|s| s.as_str()).filter(|s| !s.is_empty());
+                if param("row").is_some() || param("test").is_some() {
+                    match crate::lab::run_detail(&lab, param("matrix"), param("row"), param("test")) {
+                        Ok(last) => (200, json!({ "last": last })),
+                        Err(error) => (404, json!({ "error": error })),
+                    }
+                } else {
+                    crate::lab::summarize(&mut lab);
+                    (200, lab)
+                }
+            }
             None => (404, json!({ "error": "no lab: set dir under [lab] in config.toml" })),
         },
-        "/screenmap" => (200, screenmap_json(store, query.get("app").map(|s| s.as_str()))),
+        "/uitree" => {
+            let screenshot = query.get("screenshot").is_some_and(|v| v == "true" || v == "1");
+            match store.ui_tree(query.get("serial").map(|s| s.as_str()), screenshot) {
+                Ok(tree) => (200, tree),
+                Err(error) => (400, json!({ "error": error })),
+            }
+        }
+        "/screenmap" => screenmap_json(store, query.get("app").map(|s| s.as_str())),
         "/screenmap/apps" => {
             let (apps, sessions) = store.screenmap_apps();
             (200, json!({ "apps": apps, "sessions": sessions }))
@@ -345,13 +363,26 @@ fn route(store: &AgentStore, target: &str) -> (u16, Value) {
     }
 }
 
-fn screenmap_json(store: &AgentStore, app: Option<&str>) -> Value {
+fn screenmap_json(store: &AgentStore, app: Option<&str>) -> (u16, Value) {
     let status = store.screenmap_status(app);
-    let screenshots = store
-        .screenmap_screens_dir(&status.map.app)
+    if app.is_some() && !status.live && status.map.screens.is_empty() && status.map.sessions.is_empty() {
+        let (apps, _) = store.screenmap_apps();
+        let known: Vec<String> = apps.into_iter().map(|a| a.app).collect();
+        return (404, json!({ "error": format!("no screen map for {}; mapped apps: {}", status.map.app, if known.is_empty() { "none".to_string() } else { known.join(", ") }) }));
+    }
+    let dir = store.screenmap_screens_dir(&status.map.app);
+    let screenshots = dir
+        .as_ref()
         .map(|p| Value::String(p.to_string_lossy().into_owned()))
         .unwrap_or(Value::Null);
     let mut value = serde_json::to_value(&status.map).unwrap_or(Value::Null);
+    if let (Some(dir), Some(screens)) = (dir.as_ref(), value.get_mut("screens").and_then(Value::as_array_mut)) {
+        for screen in screens {
+            let name = screen["name"].as_str().unwrap_or_default();
+            let file = dir.join(format!("{}.png", bh_screenmap::screens::key(name)));
+            screen["shot"] = if file.is_file() { Value::String(file.to_string_lossy().into_owned()) } else { Value::Null };
+        }
+    }
     if let Some(object) = value.as_object_mut() {
         object.insert("steps".into(), serde_json::to_value(&status.steps).unwrap_or(Value::Null));
         object.insert("screenshots".into(), screenshots);
@@ -359,7 +390,7 @@ fn screenmap_json(store: &AgentStore, app: Option<&str>) -> Value {
             object.insert("warning".into(), Value::String(warning.clone()));
         }
     }
-    value
+    (200, value)
 }
 
 pub fn detail_json(ex: &bh_core::types::HttpExchange, full: bool, max_chars: usize) -> Value {
@@ -842,6 +873,12 @@ mod tests {
         assert_eq!(map["steps"]["DETAIL"][1], "tap btn_next");
         let expected = root.join("screens").join(bh_screenmap::screens::key("com.stored.app"));
         assert_eq!(map["screenshots"], expected.to_string_lossy().as_ref());
+        std::fs::create_dir_all(&expected).unwrap();
+        let home = expected.join(format!("{}.png", bh_screenmap::screens::key("HOME")));
+        std::fs::write(&home, b"png").unwrap();
+        let (_, map) = get(server.port, "tok", "/screenmap?app=com.stored.app").await;
+        assert_eq!(map["screens"][0]["shot"], home.to_string_lossy().as_ref());
+        assert!(map["screens"][1]["shot"].is_null());
         let (_, newest) = get(server.port, "tok", "/screenmap").await;
         assert_eq!(newest["app"], "com.other");
         let (_, encoded) = get(server.port, "tok", "/screenmap?app=com%2Estored%2Eapp").await;
@@ -851,17 +888,87 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn screenmap_route_unknown_app_is_an_empty_map() {
+    async fn screenmap_route_unknown_app_is_not_found_and_names_the_mapped_apps() {
         let root = scratch("sm-unknown");
         let store = std::sync::Arc::new(AgentStore::new(AgentLimits::default()));
         store.set_screenmap_dir(root.join("maps"));
+        bh_screenmap::persist::store(&root.join("maps"), &stored_map("com.stored.app", 100)).unwrap();
         let server = serve_with(store.clone(), "127.0.0.1:0", "tok", None).await.unwrap();
-        let (status, map) = get(server.port, "tok", "/screenmap?app=com.nope").await;
+        let (status, body) = get(server.port, "tok", "/screenmap?app=com.nope").await;
+        assert_eq!(status, 404);
+        assert_eq!(body["error"], "no screen map for com.nope; mapped apps: com.stored.app");
+        server.shutdown().await;
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[tokio::test]
+    async fn uitree_route_lists_nodes_of_the_target_and_reports_reader_errors() {
+        let store = std::sync::Arc::new(AgentStore::new(AgentLimits::default()));
+        let server = serve_with(store.clone(), "127.0.0.1:0", "tok", None).await.unwrap();
+        let (status, body) = get(server.port, "tok", "/uitree").await;
+        assert_eq!(status, 400);
+        assert_eq!(body["error"], "no target selected in Beholder: pass serial");
+        let (status, body) = get(server.port, "tok", "/uitree?serial=emu").await;
+        assert_eq!(status, 400);
+        assert_eq!(body["error"], "the UI tree is not available in this build");
+        store.set_target(Some("emu".into()), None);
+        store.set_ui_tree_reader(|serial, screenshot| {
+            if serial != "emu" {
+                return Err(format!("adb: device '{serial}' not found"));
+            }
+            let node = bh_screenmap::tree::UiNode {
+                class: "android.widget.Button".into(),
+                resource_id: "btn_go".into(),
+                package: "com.app".into(),
+                bounds: [0, 0, 100, 100],
+                enabled: true,
+                clickable: true,
+                ..Default::default()
+            };
+            Ok((vec![node], screenshot.then(|| "/tmp/emu.png".to_string())))
+        });
+        let (status, body) = get(server.port, "tok", "/uitree").await;
         assert_eq!(status, 200);
-        assert_eq!(map["version"], 2);
-        assert_eq!(map["app"], "com.nope");
-        assert_eq!(map["screens"].as_array().unwrap().len(), 0);
-        assert_eq!(map["steps"], json!({}));
+        assert_eq!(body["serial"], "emu");
+        assert_eq!(body["packages"], json!(["com.app"]));
+        assert_eq!(body["nodes"], json!(["Button id=btn_go @(0.500,0.500) clickable"]));
+        assert!(body.get("screenshot").is_none());
+        let (_, body) = get(server.port, "tok", "/uitree?screenshot=true").await;
+        assert_eq!(body["screenshot"], "/tmp/emu.png");
+        let (status, body) = get(server.port, "tok", "/uitree?serial=other").await;
+        assert_eq!(status, 400);
+        assert_eq!(body["error"], "adb: device 'other' not found");
+        server.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn lab_route_summarizes_runs_and_serves_one_run_in_full() {
+        let root = scratch("lab");
+        let run_dir = root.join("runs").join("add").join("one");
+        std::fs::create_dir_all(root.join("matrices")).unwrap();
+        std::fs::create_dir_all(&run_dir).unwrap();
+        std::fs::write(root.join("matrices/add.toml"), "test = \"t.yaml\"\n[[rows]]\nname = \"one\"\nvars = { p = \"1\" }\n").unwrap();
+        std::fs::write(
+            run_dir.join("run.json"),
+            r#"{"ok":false,"failed":1,"steps":[{"index":0,"kind":"tap","status":"fail","reason":"gone"},{"index":1,"kind":"tap","status":"skip"}]}"#,
+        )
+        .unwrap();
+        let store = std::sync::Arc::new(AgentStore::new(AgentLimits::default()));
+        let dir = root.clone();
+        store.set_lab_dir(move || Some(dir.clone()));
+        let server = serve_with(store.clone(), "127.0.0.1:0", "tok", None).await.unwrap();
+        let (status, lab) = get(server.port, "tok", "/lab").await;
+        assert_eq!(status, 200);
+        let last = &lab["matrices"][0]["rows"][0]["last"];
+        assert_eq!(last["failed"], 1);
+        assert!(last.get("steps").is_none());
+        assert_eq!(last["failures"][0]["reason"], "gone");
+        let (status, detail) = get(server.port, "tok", "/lab?matrix=add&row=one").await;
+        assert_eq!(status, 200);
+        assert_eq!(detail["last"]["steps"].as_array().unwrap().len(), 2);
+        let (status, body) = get(server.port, "tok", "/lab?row=nope").await;
+        assert_eq!(status, 404);
+        assert_eq!(body["error"], "no row nope in the lab");
         server.shutdown().await;
         std::fs::remove_dir_all(&root).ok();
     }

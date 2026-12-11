@@ -127,6 +127,8 @@ The section is optional. The lab is a folder you keep outside Beholder, usually 
 - `.argent/e2e/**/*.yaml`: Argent e2e tests
 - `matrices/*.toml`: test matrices. Each names a `test`, an `app`, an optional `prerequisite`, and `[[rows]]` with a `name` and the `vars` passed as `argent e2e run <test> --var NAME=value`
 
+`beholder_lab` returns each test and row with a summary of its last run: the counts and the failed steps with their reason and screenshot. Pass `row` (and `matrix` when the row name repeats) or `test` to get every step of that run.
+
 ## Themes
 
 | Theme | Feel |
