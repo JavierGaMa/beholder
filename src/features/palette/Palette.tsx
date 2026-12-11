@@ -143,13 +143,13 @@ export function Palette({ commands }: { commands: PaletteCommand[] }) {
 
   return (
     <div className="fixed inset-0 z-50 flex justify-center px-4 pt-[10vh]">
-      <div className="anim-overlay-fade absolute inset-0 bg-black/40" onClick={close} />
+      <div className="anim-overlay-fade absolute inset-0 scrim" onClick={close} />
       <div
         ref={panelRef}
         role="dialog"
         aria-modal="true"
         aria-label="Command palette"
-        className="anim-pop-in relative flex max-h-[60vh] w-full max-w-md flex-col overflow-hidden rounded-[var(--radius-lg)] border border-line bg-bg shadow-[var(--shadow-3)] outline-none"
+        className="anim-pop-in relative flex max-h-[60vh] w-full max-w-md flex-col overflow-hidden rounded-[var(--radius-lg)] sheet outline-none"
       >
         <PaletteMenu
           listId={listId}

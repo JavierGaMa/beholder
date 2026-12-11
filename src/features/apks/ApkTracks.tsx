@@ -141,7 +141,7 @@ export function SourceChip({
         <div
           ref={menuRef}
           style={style}
-          className="anim-pop-in z-20 rounded-[var(--radius-md)] border border-line bg-surface-2 p-3 text-left shadow-[var(--shadow-3)]"
+          className="anim-pop-in z-20 rounded-[var(--radius-md)] popover p-3 text-left"
         >
           <p className="text-[10px] font-medium uppercase tracking-wider text-muted/70">
             Builds source

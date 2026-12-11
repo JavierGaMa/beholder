@@ -57,7 +57,7 @@ export function FilterPanel({
       style={style}
       role="group"
       aria-label="Request filters"
-      className="anim-pop-in fixed z-50 flex flex-col gap-3.5 overflow-y-auto rounded-[12px] border border-line bg-surface p-3 text-left shadow-[var(--shadow-3)] outline-none"
+      className="anim-pop-in fixed z-50 flex flex-col gap-3.5 overflow-y-auto rounded-[12px] popover p-3 text-left outline-none"
     >
       <Section title="Status">
         <SegmentedControl

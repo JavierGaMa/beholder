@@ -42,10 +42,10 @@ export function Toaster() {
         <div
           key={t.id}
           className={clsx(
-            "anim-toast-in rounded-[var(--radius-md)] border bg-surface-2 px-3 py-1.5 text-[11px] shadow-[var(--shadow-2)]",
-            t.tone === "accent" && "border-line text-txt",
-            t.tone === "warn" && "border-warn/50 text-warn",
-            t.tone === "danger" && "border-danger/50 text-danger",
+            "anim-toast-in rounded-[var(--radius-md)] popover px-3 py-1.5 text-[11px]",
+            t.tone === "accent" && "text-txt",
+            t.tone === "warn" && "text-warn",
+            t.tone === "danger" && "text-danger",
           )}
         >
           {t.text}

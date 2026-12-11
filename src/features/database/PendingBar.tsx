@@ -48,7 +48,7 @@ export function PendingBar({
     <div className="pointer-events-none absolute inset-x-0 bottom-3 z-20 flex justify-center px-3">
       <div className="pointer-events-auto relative flex max-w-full flex-col items-center">
         {writePanel === "history" && (
-          <section className="anim-pop-in absolute bottom-full mb-2 w-[min(560px,90vw)] rounded-[var(--radius-lg)] border border-line bg-surface-2 p-3 shadow-[var(--shadow-3)]">
+          <section className="anim-pop-in absolute bottom-full mb-2 w-[min(560px,90vw)] rounded-[var(--radius-lg)] popover p-3">
             <header className="mb-1.5 flex items-center gap-2">
               <span className="text-[11px] font-medium text-muted">Applied to snapshot</span>
               <span className="ml-auto flex items-center gap-1">
@@ -82,7 +82,7 @@ export function PendingBar({
           </section>
         )}
         {writePanel === "apply" && (
-          <section className="anim-pop-in absolute bottom-full mb-2 w-[min(520px,90vw)] rounded-[var(--radius-lg)] border border-line bg-surface-2 p-3 shadow-[var(--shadow-3)]">
+          <section className="anim-pop-in absolute bottom-full mb-2 w-[min(520px,90vw)] rounded-[var(--radius-lg)] popover p-3">
             <header className="flex items-center gap-2">
               <span className="text-[11px] font-medium text-txt">Push to device</span>
               <Button
@@ -126,7 +126,7 @@ export function PendingBar({
         )}
         <div
           role="status"
-          className="flex items-center gap-1.5 rounded-[var(--radius-lg)] border border-line bg-surface-2 py-1.5 pl-3.5 pr-1.5 shadow-[var(--shadow-3)]"
+          className="flex items-center gap-1.5 rounded-[var(--radius-lg)] popover py-1.5 pl-3.5 pr-1.5"
         >
           <span className="mr-1 whitespace-nowrap text-[12px]">
             <span className="font-semibold text-txt">

@@ -103,7 +103,7 @@ export function Tooltip({ label, children, side = "top", delayMs = 300 }: Toolti
             }}
             className={clsx(
               "anim-overlay-fade pointer-events-none z-50 whitespace-nowrap",
-              "rounded-[6px] bg-surface-2 px-2 py-1 text-[11px] text-txt shadow-[var(--shadow-2),inset_0_0_0_1px_var(--line)]",
+              "rounded-[6px] popover px-2 py-1 text-[11px] text-txt",
             )}
           >
             {label}

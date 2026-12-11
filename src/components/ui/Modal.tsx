@@ -17,7 +17,7 @@ export function Modal({ open, onClose, children, width, ariaLabel, className }: 
   if (!open) return null;
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-6">
-      <div className="anim-overlay-fade absolute inset-0 bg-black/50" onClick={onClose} />
+      <div className="anim-overlay-fade absolute inset-0 scrim" onClick={onClose} />
       <div
         ref={panelRef}
         role="dialog"
@@ -26,7 +26,7 @@ export function Modal({ open, onClose, children, width, ariaLabel, className }: 
         style={width ? { width } : undefined}
         className={clsx(
           "anim-pop-in relative flex max-h-[85vh] w-full max-w-lg flex-col overflow-y-auto",
-          "rounded-[var(--radius-lg)] border border-line bg-bg shadow-[var(--shadow-3)] outline-none",
+          "rounded-[var(--radius-lg)] sheet outline-none",
           className,
         )}
       >

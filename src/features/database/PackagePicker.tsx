@@ -74,7 +74,7 @@ export function PackagePicker({
         <div
           ref={menuRef}
           style={style}
-          className="anim-pop-in z-20 overflow-y-auto overscroll-contain rounded-[var(--radius-md)] border border-line bg-surface-2 p-1.5 text-left shadow-[var(--shadow-3)]"
+          className="anim-pop-in z-20 overflow-y-auto overscroll-contain rounded-[var(--radius-md)] popover p-1.5 text-left"
         >
           <div className="relative">
             <Search
