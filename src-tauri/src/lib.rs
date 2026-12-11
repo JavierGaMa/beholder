@@ -86,6 +86,7 @@ pub fn run() {
                 agent_store.set_screenmap_dir(dir.join("screenmap").join("maps"));
                 let screens = screenshots::screens_dir(&dir);
                 let handle = app.handle().clone();
+                let gate = Arc::new(screenshots::CaptureGate::default());
                 let cached: Arc<std::sync::Mutex<Option<(std::time::Instant, bh_screenmap::Options)>>> =
                     Arc::new(std::sync::Mutex::new(None));
                 let options = move || {
@@ -106,12 +107,16 @@ pub fn run() {
                     let rule = hook_options().rule;
                     let Some(name) = bh_screenmap::latest_screen(request, &rule) else { return };
                     let (handle, screens, app_id) = (handle.clone(), screens.clone(), hook_store.screenmap_app());
+                    let gate = gate.clone();
                     tauri::async_runtime::spawn(async move {
                         let Some(state) = handle.try_state::<state::AppState>() else { return };
                         if let Some(task) = state.taps.lock().await.as_ref() {
                             task.poke();
                         }
                         let Some(serial) = state.active_serial.lock().await.clone() else { return };
+                        if !gate.admit(&name, std::time::Instant::now()) {
+                            return;
+                        }
                         let _ = tauri::async_runtime::spawn_blocking(move || {
                             let runner = bh_device::RealRunner::discover().map_err(|e| e.to_string())?;
                             let saved = screenshots::capture(&runner, &serial, &screens, &app_id, &name)?;
