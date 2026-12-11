@@ -156,10 +156,11 @@ pub fn resolve(
                 best
             }
         })?;
-    let (target_host, port) = parse_target(&route.target)?;
+    let target = parse_target(&route.target)
+        .map_or_else(|| route.target.clone(), |(host, port)| format!("http://{host}:{port}"));
     Some(Resolved {
         route_id: route.id.clone(),
-        target: format!("http://{target_host}:{port}"),
+        target,
         path_and_query: route.rewrite(path_and_query),
     })
 }

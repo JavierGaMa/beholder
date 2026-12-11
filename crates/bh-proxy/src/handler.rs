@@ -213,21 +213,47 @@ struct Forward {
 const SHARE_UNREACHABLE: &str = "shared environment is not reachable";
 const SHARE_DENIED: &str = "this device is no longer approved on the shared environment";
 const SHARE_WEBSOCKET: &str = "websockets are not supported through a shared environment";
+const SHARE_INVALID: &str = "shared environment link is invalid, request was not sent";
+const ROUTE_INVALID: &str = "route target is invalid, request was not sent";
+const ROUTE_WEBSOCKET: &str = "websockets are not supported through a local route";
+
+impl Forward {
+    fn refused(uri: &hudsucker::hyper::Uri, routed: RoutedTo, failure: &'static str) -> Self {
+        Forward {
+            uri: uri.clone(),
+            host: HeaderValue::from_static(""),
+            routed,
+            client: None,
+            device_key: None,
+            failure: Some(failure),
+        }
+    }
+}
 
 fn share_forward(
     share: &bh_core::share::ShareRouting,
+    original: &hudsucker::hyper::Uri,
     path_and_query: &str,
     websocket: bool,
 ) -> Option<Forward> {
     let resolved = share.resolve(path_and_query)?;
-    let authority = resolved.authority.parse::<Authority>().ok()?;
-    let host = HeaderValue::from_str(authority.as_str()).ok()?;
-    let uri = hudsucker::hyper::Uri::builder()
-        .scheme(if share.secure { "https" } else { "http" })
-        .authority(authority)
-        .path_and_query(resolved.path_and_query)
-        .build()
-        .ok()?;
+    let routed = RoutedTo {
+        route_id: resolved.route_id.clone(),
+        target: resolved.target.clone(),
+    };
+    let built = resolved.authority.parse::<Authority>().ok().and_then(|authority| {
+        let host = HeaderValue::from_str(authority.as_str()).ok()?;
+        let uri = hudsucker::hyper::Uri::builder()
+            .scheme(if share.secure { "https" } else { "http" })
+            .authority(authority)
+            .path_and_query(resolved.path_and_query.as_str())
+            .build()
+            .ok()?;
+        Some((uri, host))
+    });
+    let Some((uri, host)) = built else {
+        return Some(Forward::refused(original, routed, SHARE_INVALID));
+    };
     let client = HeaderValue::from_str(&share.client_id)
         .ok()
         .zip(HeaderValue::from_str(&share.client_name).ok());
@@ -270,13 +296,10 @@ fn resolve_forward(
     {
         let active = routes.read().unwrap_or_else(|e| e.into_inner());
         if let Some(share) = &active.share {
-            if let Some(forward) = share_forward(share, path_and_query, websocket) {
+            if let Some(forward) = share_forward(share, uri, path_and_query, websocket) {
                 return Some(forward);
             }
         }
-    }
-    if websocket {
-        return None;
     }
     let host = match uri.host() {
         Some(host) => host.to_string(),
@@ -290,22 +313,32 @@ fn resolve_forward(
         let active = routes.read().unwrap_or_else(|e| e.into_inner());
         bh_core::resolve(&active.routes, &active.enabled, &host, path_and_query)?
     };
-    let target: hudsucker::hyper::Uri = resolved.target.parse().ok()?;
-    let authority = target.authority()?.clone();
-    let host = HeaderValue::from_str(authority.as_str()).ok()?;
-    let uri = hudsucker::hyper::Uri::builder()
-        .scheme("http")
-        .authority(authority)
-        .path_and_query(resolved.path_and_query)
-        .build()
-        .ok()?;
+    let routed = RoutedTo {
+        route_id: resolved.route_id.clone(),
+        target: resolved.target.clone(),
+    };
+    if websocket {
+        return Some(Forward::refused(uri, routed, ROUTE_WEBSOCKET));
+    }
+    let built = bh_core::parse_target(&resolved.target).and_then(|_| {
+        let target: hudsucker::hyper::Uri = resolved.target.parse().ok()?;
+        let authority = target.authority()?.clone();
+        let host = HeaderValue::from_str(authority.as_str()).ok()?;
+        let uri = hudsucker::hyper::Uri::builder()
+            .scheme("http")
+            .authority(authority)
+            .path_and_query(resolved.path_and_query.as_str())
+            .build()
+            .ok()?;
+        Some((uri, host))
+    });
+    let Some((uri, host)) = built else {
+        return Some(Forward::refused(uri, routed, ROUTE_INVALID));
+    };
     Some(Forward {
         uri,
         host,
-        routed: RoutedTo {
-            route_id: resolved.route_id,
-            target: resolved.target,
-        },
+        routed,
         client: None,
         device_key: None,
         failure: None,
@@ -409,8 +442,8 @@ impl HttpHandler for RecordingHttpHandler {
             },
         });
 
-        let share_failure = forward.as_ref().and_then(|f| f.failure);
-        if !request_failed && share_failure.is_none() && is_websocket_upgrade(&parts.headers) {
+        let route_failure = forward.as_ref().and_then(|f| f.failure);
+        if !request_failed && route_failure.is_none() && is_websocket_upgrade(&parts.headers) {
             let elapsed = self.start.map(|s| s.elapsed().as_millis() as u64);
             self.shared.sink.emit(TrafficEvent::ExchangeCompleted {
                 id,
@@ -446,7 +479,7 @@ impl HttpHandler for RecordingHttpHandler {
             return bad_gateway().into();
         }
 
-        if let Some(error) = share_failure {
+        if let Some(error) = route_failure {
             self.shared.sink.emit(TrafficEvent::ExchangeFailed {
                 id,
                 error: error.to_string(),

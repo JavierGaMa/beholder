@@ -351,6 +351,24 @@ async fn not_reachable_fails_like_a_down_local_target_and_never_reaches_the_real
 }
 
 #[tokio::test]
+async fn a_share_match_with_an_unusable_link_fails_closed() {
+    let real = Upstream::start("real").await;
+    let local = Upstream::start("local").await;
+    let mut share = routing(closed_port(), false);
+    share.authority = "not a host".into();
+    let harness = Harness::start(Some(share), Some(local.port)).await;
+    let url = format!("http://127.0.0.1:{}/v1/micro-carrito/x", real.port);
+    let resp = harness.client.get(&url).send().await.unwrap();
+    assert_eq!(resp.status(), 502);
+    assert!(real.is_untouched());
+    assert!(local.is_untouched());
+    let dump = format!("{:?}", harness.sink.events.lock().unwrap());
+    assert!(dump.contains("shared environment link is invalid"), "{dump}");
+    assert!(!dump.contains(TOKEN), "{dump}");
+    harness.handle.stop().await;
+}
+
+#[tokio::test]
 async fn a_dead_gateway_marked_reachable_fails_without_leaking_the_token() {
     let real = Upstream::start("real").await;
     let harness = Harness::start(Some(routing(closed_port(), false)), None).await;

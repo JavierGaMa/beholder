@@ -200,8 +200,9 @@ The request list keeps the original URL, host, and path, and marks routed reques
 
 ## Limitations
 
-- WebSocket connections are not routed to local services
+- WebSocket connections that match an enabled route are refused with `502 Bad Gateway`, not routed to local services and not sent to their real destination
 - Hosts listed in `proxy.tls_bypass_hosts` are not intercepted, so they are never routed
 - Metro traffic relayed by the Metro pass-through is never routed
 - If an enabled target is down, the app receives `502 Bad Gateway` and the request is listed as failed with the connection error
+- A request that matches an enabled route is never sent to its real destination: if the target cannot be used, the app receives `502 Bad Gateway` and the request is listed as failed with `route target is invalid, request was not sent`
 - Routes cannot mock responses or rewrite headers or bodies

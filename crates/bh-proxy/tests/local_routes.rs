@@ -241,7 +241,7 @@ async fn toggling_applies_to_the_next_request_without_restart() {
 }
 
 #[tokio::test]
-async fn websocket_upgrade_is_never_routed() {
+async fn websocket_upgrade_on_a_local_route_is_refused_not_sent_to_the_real_destination() {
     let local = Upstream::start("local-orders").await;
     let other = Upstream::start("other").await;
     let harness = Harness::start(orders_route(local.port)).await;
@@ -257,12 +257,38 @@ async fn websocket_upgrade_is_never_routed() {
     stream.write_all(request.as_bytes()).await.unwrap();
     let mut buf = [0u8; 1024];
     let n = stream.read(&mut buf).await.unwrap();
-    assert!(String::from_utf8_lossy(&buf[..n]).starts_with("HTTP/1.1 101"));
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert!(String::from_utf8_lossy(&buf[..n]).starts_with("HTTP/1.1 502"));
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
 
     assert!(local.received.lock().unwrap().is_empty());
-    assert!(other.only_request().starts_with("GET /v1/orders/hub "));
-    assert_eq!(harness.requests()[0].routed, None);
+    assert!(other.received.lock().unwrap().is_empty());
+    assert_eq!(harness.requests()[0].routed.as_ref().unwrap().route_id, "orders");
+    harness.handle.stop().await;
+}
+
+#[tokio::test]
+async fn a_matched_route_with_an_unusable_target_fails_closed() {
+    let other = Upstream::start("other").await;
+    let harness = Harness::start(orders_route(other.port)).await;
+    harness.enable("orders");
+    harness.routes.write().unwrap().routes[0].target = "http://127.0.0.1:0".into();
+
+    let url = format!("http://127.0.0.1:{}/v1/orders/42", other.port);
+    let resp = harness.client.get(&url).send().await.unwrap();
+    assert_eq!(resp.status(), 502);
+    assert!(other.received.lock().unwrap().is_empty());
+
+    let events = harness.sink.events.lock().unwrap().clone();
+    assert!(
+        matches!(
+            events.as_slice(),
+            [
+                TrafficEvent::ExchangeStarted { id: started, request },
+                TrafficEvent::ExchangeFailed { id: failed, error },
+            ] if started == failed && request.routed.is_some() && error == "route target is invalid, request was not sent"
+        ),
+        "{events:?}"
+    );
     harness.handle.stop().await;
 }
 
