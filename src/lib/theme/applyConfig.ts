@@ -1,7 +1,7 @@
 import type { UiConfig } from "./config-types";
 import { createSystemSchemeWatch, type SchemeMediaQuery } from "./systemScheme";
 import { GLASS_TOKENS, isWindowTranslucent, surfaceTokens } from "./surfaces";
-import { resolveThemeName } from "./themes";
+import { normalizeAccent, normalizeTint, readableOn, resolveThemeName } from "./themes";
 import { syncWindowAppearance } from "./windowTheme";
 
 const TOKEN_MAP: Record<string, string> = {
@@ -26,7 +26,7 @@ const schemeWatch = createSystemSchemeWatch(
 export function applyUiConfig(config: UiConfig) {
   activeConfig = config;
   const root = document.documentElement;
-  applyThemeVars(config.theme, config.accent);
+  applyThemeVars(config);
   schemeWatch.update(config.theme, () => {
     if (activeConfig) applyUiConfig(activeConfig);
   });
@@ -54,6 +54,13 @@ export function applyUiConfig(config: UiConfig) {
     }
   }
 
+  const customAccent = config.colors?.accent?.trim();
+  if (customAccent && /^#[0-9a-fA-F]{6}$/.test(customAccent)) {
+    root.style.setProperty("--accent-fg", readableOn(customAccent));
+  } else {
+    root.style.removeProperty("--accent-fg");
+  }
+
   applySurfaceVars(config);
 }
 
@@ -68,9 +75,10 @@ function applySurfaceVars(config: UiConfig) {
   root.dataset.surface = isWindowTranslucent(config) ? "translucent" : "solid";
 }
 
-function applyThemeVars(theme: string, accent: string) {
-  root.dataset.theme = resolveThemeName(theme, currentSchemePrefersDark());
-  root.dataset.accent = accent;
+function applyThemeVars(config: UiConfig) {
+  root.dataset.theme = resolveThemeName(config.theme, currentSchemePrefersDark());
+  root.dataset.accent = normalizeAccent(config.accent);
+  root.dataset.tint = normalizeTint(config.tint);
 }
 
 function currentSchemePrefersDark(): boolean | null {

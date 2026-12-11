@@ -6,8 +6,8 @@ import { queryClient } from "./lib/query";
 import { applyTheme, loadTheme } from "./lib/theme/themes";
 import "./styles/theme.css";
 
-const { theme, accent } = loadTheme();
-applyTheme(theme, accent);
+const { theme, accent, tint } = loadTheme();
+applyTheme(theme, accent, tint);
 
 document.documentElement.dataset.platform = /Mac/i.test(navigator.userAgent) ? "macos" : "other";
 

@@ -57,8 +57,8 @@ describe("nativeThemeFor", () => {
     expect(nativeThemeFor("system")).toBeNull();
   });
 
-  it("falls back to light for unknown modes", () => {
-    expect(nativeThemeFor("bogus")).toBe("light");
+  it("lets the os decide for unknown modes", () => {
+    expect(nativeThemeFor("bogus")).toBeNull();
   });
 });
 
@@ -76,17 +76,12 @@ describe("nativeBlurFor", () => {
   });
 
   it("sends the curated radius of a glass theme when nothing is overridden", () => {
-    expect(nativeBlurFor(withWindow({}, { theme: "obsidian" }))).toBe(30);
-    expect(nativeBlurFor(withWindow({}, { theme: "eclipse" }))).toBe(32);
+    expect(nativeBlurFor(withWindow({}, { theme: "dark" }))).toBe(32);
+    expect(nativeBlurFor(withWindow({}, { theme: "light" }))).toBe(28);
   });
 
-  it("sends zero when the curated look is solid and nothing is overridden", () => {
-    expect(nativeBlurFor(withWindow({}, { theme: "paper" }))).toBe(0);
-    expect(nativeBlurFor(withWindow({}, { theme: "contrast" }))).toBe(0);
-  });
-
-  it("sends zero for the default config", () => {
-    expect(nativeBlurFor(DEFAULT_CONFIG)).toBe(0);
+  it("sends the curated radius for the default config", () => {
+    expect(nativeBlurFor(DEFAULT_CONFIG)).toBeGreaterThan(0);
   });
 });
 

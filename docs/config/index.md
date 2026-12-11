@@ -14,14 +14,15 @@ Open it from **Settings → config.toml → Reveal**.
 # Beholder UI configuration
 # Edit and save - changes apply live.
 
-theme = "paper"            # paper | contrast | obsidian | carbon | eclipse
-accent = "lime"             # lime | cyan | amber | violet
+theme = "system"           # system | dark | light
+accent = "blue"             # neutral | blue | purple | pink | orange | green
+tint = "none"               # none | blue | purple | pink | green | orange
 ui-font-size = 13           # px, general UI text
 mono-font-size = 12         # px, requests and payloads
 row-height = 34             # px, request list rows
 mono-font-family = ""       # e.g. "JetBrains Mono"
 
-[colors]                    # optional overrides, empty = theme value
+[colors]                    # optional overrides, empty = mode value
 # bg = "#000000"
 # surface = "#0d0d0d"
 # surface-2 = "#1d1d1b"
@@ -127,15 +128,16 @@ The section is optional. The lab is a folder you keep outside Beholder, usually 
 - `.argent/e2e/**/*.yaml`: Argent e2e tests
 - `matrices/*.toml`: test matrices. Each names a `test`, an `app`, an optional `prerequisite`, and `[[rows]]` with a `name` and the `vars` passed as `argent e2e run <test> --var NAME=value`
 
-## Themes
+## Appearance
 
-| Theme | Feel |
-| --- | --- |
-| **paper** (default) | Light warm paper — dark text, darkened accents for readable contrast |
-| contrast | Pure black, white text, warm gray borders, neon lime accent. Inspired by [Nicer High Contrast](https://github.com/rafmsou/nicer-high-contrast). |
-| obsidian | Near-black neutral |
-| carbon | Warm dark |
-| eclipse | Deep blue-black |
+Settings > Appearance writes these keys for you; editing the file works the same.
+
+- `theme` picks the mode. `system` follows macOS. Old names still load: `paper` reads as `light`, the dark themes as `dark`.
+- `accent` colors selection, focus and highlights. `[colors] accent = "#rrggbb"` sets any custom color; text on it switches to black or white for contrast.
+- `tint` mixes a hue into backgrounds, surfaces and borders. `none` keeps them neutral gray.
+- `[window]` sets the material: the Solid / Frosted / Glass picker writes `sidebar_opacity`, `main_pane_glass` and `blur_radius`. Delete the section to return to Frosted, the default.
+
+Menus, popovers and toasts are frosted glass over what is behind them; dialogs dim and blur the window behind.
 
 ## Fonts
 
@@ -143,7 +145,7 @@ The section is optional. The lab is a folder you keep outside Beholder, usually 
 
 ## Color overrides
 
-Values under `[colors]` beat the active theme for that token. Remove a key (or leave it unset) to fall back to the theme.
+Values under `[colors]` beat the active mode for that token. Remove a key (or leave it unset) to fall back to the mode.
 
 ## Other settings
 
