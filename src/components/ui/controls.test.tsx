@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Button } from "./Button";
 import { Chip } from "./Chip";
+import { Input } from "./Input";
 import { SegmentedControl } from "./SegmentedControl";
 import { Toggle } from "./Toggle";
 import { Badge, Panel } from "./primitives";
@@ -160,5 +161,16 @@ describe("Panel and Badge", () => {
     expect(html).toContain("text-danger");
     expect(html).toContain("rounded-full");
     expect(html).not.toContain("border");
+  });
+});
+
+describe("Input", () => {
+  it("turns off autofill and text correction unless asked", () => {
+    const html = renderToStaticMarkup(<Input label="Path" />);
+    expect(html).toContain('autoComplete="off"');
+    expect(html).toContain('autoCorrect="off"');
+    expect(html).toContain('autoCapitalize="off"');
+    expect(html).toContain('spellCheck="false"');
+    expect(renderToStaticMarkup(<Input autoComplete="email" />)).toContain('autoComplete="email"');
   });
 });

@@ -33,6 +33,10 @@ export function Input({
         <input
           id={inputId}
           ref={ref}
+          autoComplete="off"
+          autoCorrect="off"
+          autoCapitalize="off"
+          spellCheck={false}
           className={clsx(
             "focus-ring h-[30px] w-full rounded-[8px] bg-surface-2 px-3 text-[12px] text-txt",
             "placeholder:text-muted transition-shadow [transition-duration:var(--dur-fast)] focus:shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--accent)_45%,transparent)]",
