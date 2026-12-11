@@ -464,7 +464,10 @@ impl AgentStore {
     pub fn finish_lab_run(&self) {
         let mut slot = self.lab_running.lock().unwrap();
         match slot.as_mut() {
-            Some(run) if !run["error"].is_null() => run["done"] = Value::Bool(true),
+            Some(run) if !run["error"].is_null() || run["stopped"] == true => {
+                run["done"] = Value::Bool(true);
+                run["pid"] = Value::Null;
+            }
             _ => *slot = None,
         }
     }

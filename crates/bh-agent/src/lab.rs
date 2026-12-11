@@ -1,5 +1,8 @@
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+use toml_edit::{ArrayOfTables, DocumentMut, InlineTable, Item, Table, value};
+
+const E2E: &str = ".argent/e2e/";
 
 fn tests_under(root: &Path, dir: &Path, out: &mut Vec<String>) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
@@ -18,44 +21,85 @@ fn safe(name: &str) -> bool {
     !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.') && !name.contains("..")
 }
 
+fn matrix_path(dir: &Path, file: &str) -> Result<(String, PathBuf), String> {
+    let name = file.strip_prefix("matrices/").unwrap_or(file);
+    let name = name.strip_suffix(".toml").unwrap_or(name);
+    if !safe(name) {
+        return Err(format!("invalid matrix name: {file}"));
+    }
+    let rel = format!("matrices/{name}.toml");
+    let path = dir.join(&rel);
+    Ok((rel, path))
+}
+
+fn test_path(dir: &Path, test: &str) -> Result<PathBuf, String> {
+    let inner = test.strip_prefix(E2E).and_then(|t| t.strip_suffix(".yaml")).ok_or(format!("invalid test path: {test}"))?;
+    if !inner.split('/').all(safe) {
+        return Err(format!("invalid test path: {test}"));
+    }
+    if !Path::new(test).components().all(|c| matches!(c, Component::Normal(_))) {
+        return Err(format!("invalid test path: {test}"));
+    }
+    Ok(dir.join(test))
+}
+
 fn row_dir(dir: &Path, matrix_file: &str, row: &str) -> PathBuf {
     let stem = Path::new(matrix_file).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     dir.join("runs").join(stem).join(row)
 }
 
-fn last_run(dir: &Path, matrix_file: &str, row: &str) -> Value {
-    std::fs::read_to_string(row_dir(dir, matrix_file, row).join("run.json"))
+pub fn test_run_dir(dir: &Path, test: &str) -> PathBuf {
+    let slug = test.trim_start_matches(E2E).trim_end_matches(".yaml").replace('/', "__");
+    dir.join("runs").join("_tests").join(slug)
+}
+
+fn last_run(out: &Path) -> Value {
+    std::fs::read_to_string(out.join("run.json"))
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or(Value::Null)
 }
 
-pub fn run_row(
-    dir: &Path,
-    program: &[String],
-    matrix_file: &str,
-    row: &str,
-    serial: Option<&str>,
-    mut progress: impl FnMut(&Value),
-) -> Result<Value, String> {
-    let file = matrix_file.strip_prefix("matrices/").unwrap_or(matrix_file);
-    if !safe(file) || !safe(row) {
-        return Err(format!("invalid matrix or row name: {matrix_file} {row}"));
+pub fn stop(pid: u32) {
+    let group = format!("-{pid}");
+    let _ = std::process::Command::new("kill").args(["-TERM", &group]).status();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        let _ = std::process::Command::new("kill").args(["-KILL", &group]).status();
+    });
+}
+
+pub fn matrix_row(dir: &Path, matrix_file: &str, row: &str) -> Result<(String, Value, PathBuf), String> {
+    if !safe(row) {
+        return Err(format!("invalid row name: {row}"));
     }
-    let matrix_file = format!("matrices/{file}");
-    let text = std::fs::read_to_string(dir.join(&matrix_file)).map_err(|e| format!("{matrix_file}: {e}"))?;
-    let matrix: Value = toml::from_str(&text).map_err(|e| format!("{matrix_file}: {e}"))?;
-    let test = matrix["test"].as_str().ok_or(format!("{matrix_file} has no test"))?;
+    let (rel, path) = matrix_path(dir, matrix_file)?;
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{rel}: {e}"))?;
+    let matrix: Value = toml::from_str(&text).map_err(|e| format!("{rel}: {e}"))?;
+    let test = matrix["test"].as_str().ok_or(format!("{rel} has no test"))?.to_string();
     let vars = matrix["rows"]
         .as_array()
         .and_then(|rows| rows.iter().find(|r| r["name"] == row))
-        .ok_or(format!("{matrix_file} has no row {row}"))?["vars"]
+        .ok_or(format!("{rel} has no row {row}"))?["vars"]
         .clone();
-    let out = row_dir(dir, &matrix_file, row);
-    std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+    Ok((test, vars, row_dir(dir, &rel, row)))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn run_test(
+    dir: &Path,
+    program: &[String],
+    test: &str,
+    vars: &Value,
+    out: &Path,
+    serial: Option<&str>,
+    progress: &mut dyn FnMut(&Value),
+    on_spawn: &mut dyn FnMut(u32),
+) -> Result<Value, String> {
+    std::fs::create_dir_all(out).map_err(|e| e.to_string())?;
     let (bin, base) = program.split_first().ok_or("no argent program")?;
     let mut command = std::process::Command::new(bin);
-    command.args(base).args(["e2e", "run", test, "--json-stream", "--output"]).arg(&out).current_dir(dir);
+    command.args(base).args(["e2e", "run", test, "--json-stream", "--output"]).arg(out).current_dir(dir);
     if let Some(serial) = serial {
         command.args(["--device", serial]);
     }
@@ -63,11 +107,15 @@ pub fn run_row(
         let value = value.as_str().map(str::to_owned).unwrap_or_else(|| value.to_string());
         command.arg("--var").arg(format!("{name}={value}"));
     }
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
     let mut child = command
+        .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
         .map_err(|e| format!("cannot start argent: {e}"))?;
+    on_spawn(child.id());
     let stderr = child.stderr.take();
     let errors = std::thread::spawn(move || {
         let mut text = String::new();
@@ -94,15 +142,28 @@ pub fn run_row(
         let tail: Vec<&str> = errors.lines().rev().take(5).collect();
         format!("argent gave no result: {}", tail.into_iter().rev().collect::<Vec<_>>().join("\n"))
     })?;
-    result["vars"] = vars;
+    result["vars"] = vars.clone();
     let json = serde_json::to_string_pretty(&result).map_err(|e| e.to_string())?;
     std::fs::write(out.join("run.json"), json).map_err(|e| e.to_string())?;
     Ok(result)
 }
 
+pub fn run_row(
+    dir: &Path,
+    program: &[String],
+    matrix_file: &str,
+    row: &str,
+    serial: Option<&str>,
+    mut progress: impl FnMut(&Value),
+) -> Result<Value, String> {
+    let (test, vars, out) = matrix_row(dir, matrix_file, row)?;
+    run_test(dir, program, &test, &vars, &out, serial, &mut progress, &mut |_| {})
+}
+
 pub fn read(dir: &Path) -> Value {
-    let mut tests = Vec::new();
-    tests_under(dir, &dir.join(".argent").join("e2e"), &mut tests);
+    let mut paths = Vec::new();
+    tests_under(dir, &dir.join(".argent").join("e2e"), &mut paths);
+    let tests: Vec<Value> = paths.iter().map(|path| json!({ "path": path, "last": last_run(&test_run_dir(dir, path)) })).collect();
     let mut files: Vec<PathBuf> = std::fs::read_dir(dir.join("matrices"))
         .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
         .unwrap_or_default();
@@ -119,7 +180,7 @@ pub fn read(dir: &Path) -> Value {
             Ok(mut matrix) => {
                 if let Some(rows) = matrix["rows"].as_array_mut() {
                     for row in rows {
-                        let last = row["name"].as_str().map(|r| last_run(dir, &name, r)).unwrap_or(Value::Null);
+                        let last = row["name"].as_str().map(|r| last_run(&row_dir(dir, &name, r))).unwrap_or(Value::Null);
                         row["last"] = last;
                     }
                 }
@@ -130,6 +191,128 @@ pub fn read(dir: &Path) -> Value {
         }
     }
     json!({ "dir": dir.display().to_string(), "tests": tests, "matrices": matrices, "problems": problems })
+}
+
+fn edit_matrix(dir: &Path, file: &str, change: impl FnOnce(&mut DocumentMut) -> Result<(), String>) -> Result<(), String> {
+    let (rel, path) = matrix_path(dir, file)?;
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{rel}: {e}"))?;
+    let mut doc: DocumentMut = text.parse().map_err(|e| format!("{rel}: {e}"))?;
+    change(&mut doc)?;
+    std::fs::write(&path, doc.to_string()).map_err(|e| format!("{rel}: {e}"))
+}
+
+pub fn create_matrix(dir: &Path, name: &str, test: &str) -> Result<String, String> {
+    let (rel, path) = matrix_path(dir, name)?;
+    test_path(dir, test)?;
+    if path.exists() {
+        return Err(format!("{rel} already exists"));
+    }
+    std::fs::create_dir_all(dir.join("matrices")).map_err(|e| e.to_string())?;
+    let mut doc = DocumentMut::new();
+    doc["test"] = value(test);
+    let mut row = Table::new();
+    row["name"] = value("default");
+    let mut rows = ArrayOfTables::new();
+    rows.push(row);
+    doc["rows"] = Item::ArrayOfTables(rows);
+    std::fs::write(&path, doc.to_string()).map_err(|e| format!("{rel}: {e}"))?;
+    Ok(rel)
+}
+
+pub fn delete_matrix(dir: &Path, file: &str) -> Result<(), String> {
+    let (rel, path) = matrix_path(dir, file)?;
+    std::fs::remove_file(path).map_err(|e| format!("{rel}: {e}"))
+}
+
+pub fn set_rows(dir: &Path, file: &str, rows: &[Value]) -> Result<(), String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut tables = ArrayOfTables::new();
+    for row in rows {
+        let name = row["name"].as_str().unwrap_or_default();
+        if !safe(name) {
+            return Err(format!("invalid row name: {name:?}"));
+        }
+        if !seen.insert(name) {
+            return Err(format!("duplicate row name: {name}"));
+        }
+        let mut table = Table::new();
+        table["name"] = value(name);
+        let mut vars = InlineTable::new();
+        for (key, val) in row["vars"].as_object().into_iter().flatten() {
+            let val = val.as_str().map(str::to_owned).unwrap_or_else(|| val.to_string());
+            vars.insert(key, val.into());
+        }
+        if !vars.is_empty() {
+            table["vars"] = value(vars);
+        }
+        tables.push(table);
+    }
+    edit_matrix(dir, file, |doc| {
+        doc["rows"] = Item::ArrayOfTables(tables);
+        Ok(())
+    })
+}
+
+pub fn set_run_options(dir: &Path, file: &str, options: &Value) -> Result<(), String> {
+    let mut table = Table::new();
+    for (key, val) in options.as_object().into_iter().flatten() {
+        match val {
+            Value::String(s) if !s.is_empty() => table[key] = value(s.as_str()),
+            Value::Bool(b) => table[key] = value(*b),
+            _ => {}
+        }
+    }
+    edit_matrix(dir, file, |doc| {
+        if table.is_empty() {
+            doc.remove("run");
+        } else {
+            doc["run"] = Item::Table(table);
+        }
+        Ok(())
+    })
+}
+
+fn valid_package(app: &str) -> bool {
+    !app.is_empty() && app.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_')
+}
+
+pub fn create_test(dir: &Path, name: &str, app: Option<&str>) -> Result<String, String> {
+    let rel = format!("{E2E}{}.yaml", name.trim_matches('/').trim_end_matches(".yaml"));
+    let path = test_path(dir, &rel)?;
+    if path.exists() {
+        return Err(format!("{rel} already exists"));
+    }
+    let body = match app.filter(|a| !a.is_empty()) {
+        Some(app) if valid_package(app) => format!("version: 2\nsteps:\n  - launch: {app}\n"),
+        Some(app) => return Err(format!("invalid package name: {app}")),
+        None => "version: 2\nsteps: []\n".to_string(),
+    };
+    std::fs::create_dir_all(path.parent().unwrap_or(dir)).map_err(|e| e.to_string())?;
+    std::fs::write(&path, body).map_err(|e| format!("{rel}: {e}"))?;
+    Ok(rel)
+}
+
+pub fn delete_test(dir: &Path, test: &str) -> Result<(), String> {
+    let path = test_path(dir, test)?;
+    let users: Vec<String> = read(dir)["matrices"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|m| m["test"] == test)
+        .filter_map(|m| m["file"].as_str().map(str::to_owned))
+        .collect();
+    if !users.is_empty() {
+        return Err(format!("{test} is used by {}", users.join(", ")));
+    }
+    std::fs::remove_file(path).map_err(|e| format!("{test}: {e}"))
+}
+
+pub fn valid_test(dir: &Path, test: &str) -> Result<(), String> {
+    test_path(dir, test).map(|_| ())
+}
+
+pub fn valid_app(app: &str) -> Result<(), String> {
+    if valid_package(app) { Ok(()) } else { Err(format!("invalid package name: {app}")) }
 }
 
 #[cfg(test)]
@@ -151,7 +334,8 @@ mod tests {
         .unwrap();
         std::fs::write(dir.join("matrices/broken.toml"), "test = \n").unwrap();
         let lab = read(&dir);
-        assert_eq!(lab["tests"], json!([".argent/e2e/app/flow/add.yaml"]));
+        assert_eq!(lab["tests"][0]["path"], ".argent/e2e/app/flow/add.yaml");
+        assert_eq!(lab["tests"][0]["last"], Value::Null);
         assert_eq!(lab["matrices"][0]["file"], "matrices/add.toml");
         assert_eq!(lab["matrices"][0]["rows"][0]["vars"]["product"], "0");
         assert_eq!(lab["problems"][0]["file"], "matrices/broken.toml");
@@ -181,6 +365,60 @@ mod tests {
         assert_eq!(lab["matrices"][0]["rows"][0]["last"]["vars"]["product"], "3");
         assert!(run_row(&dir, &program, "../add.toml", "one", None, |_| {}).is_err());
         assert!(run_row(&dir, &program, "add.toml", "missing", None, |_| {}).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn matrices_and_tests_are_created_edited_and_deleted_on_disk() {
+        let dir = std::env::temp_dir().join(format!("bh-lab-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let test = create_test(&dir, "app/login", Some("com.example.app")).unwrap();
+        assert_eq!(test, ".argent/e2e/app/login.yaml");
+        assert_eq!(std::fs::read_to_string(dir.join(&test)).unwrap(), "version: 2\nsteps:\n  - launch: com.example.app\n");
+        assert!(create_test(&dir, "app/login", None).is_err());
+        assert!(create_test(&dir, "../escape", None).is_err());
+        assert!(create_test(&dir, "x", Some("bad;pkg")).is_err());
+
+        let file = create_matrix(&dir, "login", &test).unwrap();
+        assert_eq!(file, "matrices/login.toml");
+        assert!(create_matrix(&dir, "login", &test).is_err());
+        assert!(create_matrix(&dir, "../x", &test).is_err());
+        assert_eq!(read(&dir)["matrices"][0]["rows"][0]["name"], "default");
+
+        set_rows(&dir, &file, &[json!({ "name": "es", "vars": { "lang": "es" } }), json!({ "name": "en" })]).unwrap();
+        set_run_options(&dir, &file, &json!({ "avd": "Pixel_9", "clear_data": true, "apk": "" })).unwrap();
+        let lab = read(&dir);
+        let matrix = &lab["matrices"][0];
+        assert_eq!(matrix["rows"][0]["vars"]["lang"], "es");
+        assert_eq!(matrix["rows"][1]["name"], "en");
+        assert_eq!(matrix["run"], json!({ "avd": "Pixel_9", "clear_data": true }));
+        assert!(set_rows(&dir, &file, &[json!({ "name": "a" }), json!({ "name": "a" })]).is_err());
+        assert!(set_rows(&dir, &file, &[json!({ "name": "a b" })]).is_err());
+
+        assert!(delete_test(&dir, &test).unwrap_err().contains("matrices/login.toml"));
+        delete_matrix(&dir, &file).unwrap();
+        delete_test(&dir, &test).unwrap();
+        let lab = read(&dir);
+        assert_eq!(lab["matrices"], json!([]));
+        assert_eq!(lab["tests"], json!([]));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_test_runs_on_its_own_and_reports_its_process() {
+        let dir = std::env::temp_dir().join(format!("bh-lab-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let test = ".argent/e2e/flow.yaml";
+        let script = r#"echo "{\"event\":\"result\",\"data\":{\"ok\":false}}""#;
+        let program = vec!["sh".to_string(), "-c".to_string(), script.to_string(), "argent".to_string()];
+        std::fs::create_dir_all(dir.join(".argent/e2e")).unwrap();
+        std::fs::write(dir.join(test), "version: 2\n").unwrap();
+        let mut pid = 0;
+        run_test(&dir, &program, test, &Value::Null, &test_run_dir(&dir, test), None, &mut |_| {}, &mut |p| pid = p).unwrap();
+        assert!(pid > 0);
+        assert_eq!(read(&dir)["tests"][0]["last"]["ok"], false);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
