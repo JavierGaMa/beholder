@@ -182,6 +182,17 @@ struct SourceRead {
 const EVENT_CAP: usize = 50_000;
 const EVENT_SLACK: usize = 500;
 const MAX_SESSION_ROWS: usize = 20;
+const SHOTS: usize = 5;
+
+fn stored_shots(screens: &std::path::Path, map: &bh_screenmap::ScreenMap) -> Vec<String> {
+    let mut seen: Vec<&bh_screenmap::Screen> = map
+        .screens
+        .iter()
+        .filter(|s| bh_screenmap::screens::screen_file(screens, &map.app, &s.name).is_file())
+        .collect();
+    seen.sort_by(|a, b| b.last_seen.cmp(&a.last_seen).then(a.name.cmp(&b.name)));
+    seen.into_iter().take(SHOTS).map(|s| s.name.clone()).collect()
+}
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -636,6 +647,7 @@ impl AgentStore {
             }
         }
         drop(state);
+        let screens = dir.as_deref().and_then(|dir| dir.parent()).map(|root| root.join("screens"));
         let mut apps = Vec::new();
         let mut rows = Vec::new();
         for map in &maps {
@@ -647,7 +659,7 @@ impl AgentStore {
                 sessions: map.sessions.len(),
                 last_seen: map.screens.iter().map(|s| s.last_seen).max().unwrap_or(0),
                 live: live_app.as_deref() == Some(map.app.as_str()),
-                shots: Vec::new(),
+                shots: screens.as_deref().map(|screens| stored_shots(screens, map)).unwrap_or_default(),
             });
             rows.extend(map.sessions.iter().map(|s| SessionRow {
                 app: map.app.clone(),
@@ -1465,6 +1477,27 @@ mod tests {
         let json = serde_json::to_value(&rows[0]).unwrap();
         assert!(json["startedAt"].is_u64() && json["newScreens"].is_u64());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn apps_list_their_stored_screenshots() {
+        let root = scratch("shots");
+        let dir = root.join("maps");
+        let s = named("com.one");
+        s.set_screenmap_dir(dir.clone());
+        s.screenmap_begin("d1", None);
+        s.ingest_traffic(&signal(1, "HOME", 1000.0));
+        s.ingest_traffic(&signal(2, "CART", 2000.0));
+        s.screenmap_end();
+        let screens = root.join("screens");
+        for name in ["HOME", "CART"] {
+            let file = bh_screenmap::screens::screen_file(&screens, "com.one", name);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, b"png").unwrap();
+        }
+        let (apps, _) = s.screenmap_apps();
+        assert_eq!(apps[0].shots, vec!["CART".to_string(), "HOME".to_string()]);
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]

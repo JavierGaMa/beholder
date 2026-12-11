@@ -216,33 +216,11 @@ pub struct ScreenMapApps {
     pub sessions: Vec<bh_agent::SessionRow>,
 }
 
-const SHOTS: usize = 5;
-
-fn stored_shots(screens: &Path, map: &bh_screenmap::ScreenMap) -> Vec<String> {
-    let mut seen: Vec<&bh_screenmap::Screen> = map
-        .screens
-        .iter()
-        .filter(|s| bh_screenmap::screens::screen_file(screens, &map.app, &s.name).is_file())
-        .collect();
-    seen.sort_by(|a, b| b.last_seen.cmp(&a.last_seen).then(a.name.cmp(&b.name)));
-    seen.into_iter().take(SHOTS).map(|s| s.name.clone()).collect()
-}
-
 #[tauri::command]
-pub async fn screenmap_apps(
-    handle: tauri::AppHandle,
-    agent: State<'_, crate::state::AgentState>,
-) -> Result<ScreenMapApps, String> {
+pub async fn screenmap_apps(agent: State<'_, crate::state::AgentState>) -> Result<ScreenMapApps, String> {
     let store = agent.store.clone();
-    let screens = handle.path().app_local_data_dir().ok().map(|dir| crate::screenshots::screens_dir(&dir));
     tauri::async_runtime::spawn_blocking(move || {
-        let (mut apps, sessions) = store.screenmap_apps();
-        if let Some(screens) = screens {
-            for summary in &mut apps {
-                let map = store.screenmap_status(Some(&summary.app)).map;
-                summary.shots = stored_shots(&screens, &map);
-            }
-        }
+        let (apps, sessions) = store.screenmap_apps();
         ScreenMapApps { apps, sessions }
     })
     .await
