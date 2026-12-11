@@ -209,9 +209,14 @@ pub fn test_info(text: &str) -> Value {
             add(name, default, false);
         }
     }
+    let steps = text
+        .split_once("\nsteps:")
+        .or_else(|| text.strip_prefix("steps:").map(|rest| ("", rest)))
+        .map_or(0, |(_, rest)| rest.lines().take_while(|l| l.is_empty() || l.starts_with(' ') || l.starts_with('-') || l.trim() == "[]").filter(|l| l.trim_start().starts_with("- ")).filter(|l| l.len() - l.trim_start().len() <= 2).count());
     json!({
         "vars": vars.into_iter().map(|(name, default, secret)| json!({ "name": name, "default": default, "secret": secret })).collect::<Vec<_>>(),
         "app": app,
+        "steps": steps,
     })
 }
 
@@ -222,7 +227,7 @@ pub fn read(dir: &Path) -> Value {
         .iter()
         .map(|path| {
             let info = std::fs::read_to_string(dir.join(path)).map(|text| test_info(&text)).unwrap_or_else(|_| test_info(""));
-            json!({ "path": path, "last": last_run(&test_run_dir(dir, path)), "vars": info["vars"], "app": info["app"] })
+            json!({ "path": path, "last": last_run(&test_run_dir(dir, path)), "vars": info["vars"], "app": info["app"], "steps": info["steps"] })
         })
         .collect();
     let mut files: Vec<PathBuf> = std::fs::read_dir(dir.join("matrices"))
@@ -251,7 +256,23 @@ pub fn read(dir: &Path) -> Value {
             Err(error) => problems.push(json!({ "file": name, "error": error })),
         }
     }
-    json!({ "dir": dir.display().to_string(), "tests": tests, "matrices": matrices, "problems": problems })
+    let (mut environments, env_problems) = crate::lab_env::list(dir);
+    problems.extend(env_problems);
+    for env in &mut environments {
+        env["secretsNeeded"] = json!(crate::lab_env::secrets_needed(dir, env, &[]));
+    }
+    let (suites, suite_problems) = crate::lab_suite::list(dir);
+    problems.extend(suite_problems);
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    json!({
+        "dir": dir.display().to_string(),
+        "tests": tests,
+        "matrices": matrices,
+        "environments": environments,
+        "suites": suites,
+        "secretsSet": crate::lab_env::secrets_set(dir, home.as_deref()),
+        "problems": problems,
+    })
 }
 
 fn run_summary(last: &Value) -> Value {
@@ -384,7 +405,7 @@ pub fn set_run_options(dir: &Path, file: &str, options: &Value) -> Result<(), St
     let mut table = Table::new();
     for (key, val) in options.as_object().into_iter().flatten() {
         match val {
-            Value::String(s) if !s.is_empty() => table[key] = value(s.as_str()),
+            Value::String(s) => table[key] = value(s.as_str()),
             Value::Bool(b) => table[key] = value(*b),
             _ => {}
         }
@@ -432,6 +453,45 @@ pub fn delete_test(dir: &Path, test: &str) -> Result<(), String> {
         return Err(format!("{test} is used by {}", users.join(", ")));
     }
     std::fs::remove_file(path).map_err(|e| format!("{test}: {e}"))
+}
+
+pub fn set_matrix_environment(dir: &Path, file: &str, environment: Option<&str>) -> Result<(), String> {
+    edit_matrix(dir, file, |doc| {
+        match environment.filter(|e| !e.is_empty()) {
+            Some(env) => doc["environment"] = value(env.trim_start_matches("environments/").trim_end_matches(".toml")),
+            None => {
+                doc.remove("environment");
+            }
+        }
+        Ok(())
+    })
+}
+
+pub fn matrix_rows(dir: &Path, file: &str) -> Result<Vec<String>, String> {
+    let (rel, path) = matrix_path(dir, file)?;
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{rel}: {e}"))?;
+    let matrix: Value = toml::from_str(&text).map_err(|e| format!("{rel}: {e}"))?;
+    Ok(matrix["rows"].as_array().into_iter().flatten().filter_map(|r| r["name"].as_str().map(str::to_owned)).collect())
+}
+
+pub fn matrix_run(dir: &Path, file: &str) -> Value {
+    let Some((_, path)) = matrix_path(dir, file).ok() else { return Value::Null };
+    let Some(matrix) = std::fs::read_to_string(path).ok().and_then(|t| toml::from_str::<Value>(&t).ok()) else { return Value::Null };
+    let mut run = matrix["run"].as_object().cloned().unwrap_or_default();
+    if let Some(app) = matrix["app"].as_str() {
+        run.entry("app").or_insert(json!(app));
+    }
+    Value::Object(run)
+}
+
+pub fn matrix_environment(dir: &Path, file: &str) -> Option<String> {
+    let (_, path) = matrix_path(dir, file).ok()?;
+    let matrix: Value = toml::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+    matrix["environment"].as_str().map(str::to_owned)
+}
+
+pub fn valid_test_name(test: &str) -> Result<(), String> {
+    test_path(Path::new(""), test).map(|_| ())
 }
 
 pub fn valid_test(dir: &Path, test: &str) -> Result<(), String> {
@@ -528,6 +588,20 @@ mod tests {
     }
 
     #[test]
+    fn a_matrix_links_to_an_environment_and_lists_its_rows() {
+        let dir = std::env::temp_dir().join(format!("bh-lab-envlink-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".argent/e2e")).unwrap();
+        std::fs::write(dir.join(".argent/e2e/t.yaml"), "steps: []\n").unwrap();
+        let file = create_matrix(&dir, "cart", ".argent/e2e/t.yaml").unwrap();
+        set_matrix_environment(&dir, &file, Some("environments/advisor-qa-mx.toml")).unwrap();
+        assert_eq!(matrix_environment(&dir, &file).as_deref(), Some("advisor-qa-mx"));
+        assert_eq!(matrix_rows(&dir, &file).unwrap(), vec!["default"]);
+        set_matrix_environment(&dir, &file, None).unwrap();
+        assert_eq!(matrix_environment(&dir, &file), None);
+    }
+
+    #[test]
     fn a_test_declares_its_vars_defaults_and_app() {
         let text = "version: 2\nvars:\n  category: \"1\"\n  password: \"{{secret:PW}}\"\nrequires:\n  platform: android\nsteps:\n  - launch: com.example.app\n  - tap: { id: \"cat_{{var:category}}\" }\n  - tap: { id: \"p_{{var:product ?? 0}}\" }\n  - type: { text: \"{{var:category}}\" }\n";
         let info = test_info(text);
@@ -540,7 +614,9 @@ mod tests {
             ])
         );
         assert_eq!(info["app"], "com.example.app");
-        assert_eq!(test_info("steps: []\n"), json!({ "vars": [], "app": null }));
+        assert_eq!(info["steps"], 4);
+        assert_eq!(test_info("version: 2\nsteps: []\n"), json!({ "vars": [], "app": null, "steps": 0 }));
+        assert_eq!(test_info("steps:\n- launch: a.b\n- tap: { id: x }\n")["steps"], 2);
     }
 
     #[test]
@@ -567,7 +643,7 @@ mod tests {
         let matrix = &lab["matrices"][0];
         assert_eq!(matrix["rows"][0]["vars"]["lang"], "es");
         assert_eq!(matrix["rows"][1]["name"], "en");
-        assert_eq!(matrix["run"], json!({ "avd": "Pixel_9", "clear_data": true }));
+        assert_eq!(matrix["run"], json!({ "avd": "Pixel_9", "clear_data": true, "apk": "" }));
         assert!(set_rows(&dir, &file, &[json!({ "name": "a" }), json!({ "name": "a" })]).is_err());
         assert!(set_rows(&dir, &file, &[json!({ "name": "a b" })]).is_err());
 

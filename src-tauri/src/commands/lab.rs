@@ -12,7 +12,22 @@ fn argent_program() -> Vec<String> {
     vec![shell, "-lic".into(), "exec argent \"$@\"".into(), "argent".into()]
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Clone, Deserialize)]
+struct GuardRequest {
+    method: String,
+    path: String,
+    host: Option<String>,
+}
+
+#[derive(Debug, Default, Clone, Deserialize)]
+struct GuardOptions {
+    #[serde(default)]
+    allow_writes: bool,
+    #[serde(default)]
+    requests: Vec<GuardRequest>,
+}
+
+#[derive(Debug, Default, Clone, Deserialize)]
 pub struct RunOptions {
     avd: Option<String>,
     apk: Option<String>,
@@ -20,13 +35,40 @@ pub struct RunOptions {
     #[serde(default)]
     clear_data: bool,
     setup: Option<String>,
+    #[serde(default)]
+    grant: Vec<String>,
+    #[serde(default)]
+    sync_clock: bool,
+    #[serde(default)]
+    capture: bool,
+    #[serde(default)]
+    wait_updates: bool,
+    #[serde(default)]
+    guard: GuardOptions,
+    #[serde(default)]
+    routes: Vec<String>,
+}
+
+impl RunOptions {
+    fn guard_rules(&self) -> Vec<bh_proxy::GuardRule> {
+        if self.guard.allow_writes {
+            return Vec::new();
+        }
+        self.guard
+            .requests
+            .iter()
+            .map(|r| bh_proxy::GuardRule { method: r.method.clone(), path: r.path.clone(), host: r.host.clone().filter(|h| !h.is_empty()) })
+            .collect()
+    }
 }
 
 struct Job {
+    scenario: String,
     row: String,
     test: String,
     vars: Value,
     out: PathBuf,
+    options: RunOptions,
 }
 
 fn lab_dir(store: &AgentStore) -> Result<PathBuf, String> {
@@ -58,6 +100,21 @@ pub async fn lab_set_dir(app: tauri::AppHandle, dir: String) -> Result<(), Strin
 #[tauri::command]
 pub fn lab_create_matrix(agent: State<'_, AgentState>, name: String, test: String) -> Result<String, String> {
     bh_agent::lab::create_matrix(&lab_dir(&agent.store)?, &name, &test)
+}
+
+#[tauri::command]
+pub fn lab_create_suite(agent: State<'_, AgentState>, name: String) -> Result<String, String> {
+    bh_agent::lab_suite::create(&lab_dir(&agent.store)?, &name)
+}
+
+#[tauri::command]
+pub fn lab_save_suite(agent: State<'_, AgentState>, file: String, scenarios: Vec<String>) -> Result<String, String> {
+    bh_agent::lab_suite::save(&lab_dir(&agent.store)?, &file, &scenarios)
+}
+
+#[tauri::command]
+pub fn lab_delete_suite(agent: State<'_, AgentState>, file: String) -> Result<(), String> {
+    bh_agent::lab_suite::delete(&lab_dir(&agent.store)?, &file)
 }
 
 #[tauri::command]
@@ -130,46 +187,71 @@ pub fn lab_stop(agent: State<'_, AgentState>) -> Result<(), String> {
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn lab_run(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     agent: State<'_, AgentState>,
     matrix: Option<String>,
+    matrices: Option<Vec<String>>,
+    suite: Option<String>,
     test: Option<String>,
     rows: Vec<String>,
     serial: Option<String>,
-    options: Option<RunOptions>,
+    options: Option<Value>,
+    environment: Option<String>,
+    allow_writes: Option<bool>,
 ) -> Result<(), String> {
     let store = agent.store.clone();
     let dir = lab_dir(&store)?;
-    let options = options.unwrap_or_default();
-    if let Some(setup) = some(&options.setup) {
-        bh_agent::lab::valid_test(&dir, setup)?;
-    }
-    if let Some(app) = some(&options.app) {
-        bh_agent::lab::valid_app(app)?;
-    }
-    if options.clear_data && some(&options.app).is_none() {
-        return Err("set the app package to clear its data before each run".into());
-    }
-    let jobs: Vec<Job> = match (&matrix, &test) {
-        (Some(matrix), _) => rows
-            .iter()
-            .map(|row| {
-                bh_agent::lab::matrix_row(&dir, matrix, row).map(|(test, vars, out)| Job { row: row.clone(), test, vars, out })
-            })
-            .collect::<Result<_, _>>()?,
-        (None, Some(test)) => {
-            bh_agent::lab::valid_test(&dir, test)?;
-            vec![Job { row: test.clone(), test: test.clone(), vars: Value::Null, out: bh_agent::lab::test_run_dir(&dir, test) }]
+    let env_file = match environment {
+        Some(e) => Some(e).filter(|e| !e.is_empty()),
+        None => matrix.as_deref().and_then(|m| bh_agent::lab::matrix_environment(&dir, m)),
+    };
+    let env = env_file.map(|f| bh_agent::lab_env::load(&dir, &f)).transpose()?;
+    let request = options.unwrap_or(Value::Null);
+    let resolve = |scenario: Option<&str>| -> Result<RunOptions, String> {
+        let matrix_run = scenario.filter(|s| s.starts_with("matrices/")).map(|m| bh_agent::lab::matrix_run(&dir, m)).unwrap_or(Value::Null);
+        let merged = bh_agent::lab_env::run_options(env.as_ref(), &[&matrix_run, &request], allow_writes.filter(|a| *a));
+        let options: RunOptions = serde_json::from_value(merged).map_err(|e| format!("invalid run options: {e}"))?;
+        if let Some(setup) = some(&options.setup) {
+            bh_agent::lab::valid_test(&dir, setup)?;
         }
+        if let Some(app) = some(&options.app) {
+            bh_agent::lab::valid_app(app)?;
+        }
+        if (options.clear_data || !options.grant.is_empty() || options.wait_updates) && some(&options.app).is_none() {
+            return Err("set the app package to clear its data, grant permissions or wait for app updates".into());
+        }
+        Ok(options)
+    };
+    let env_vars = env.clone().unwrap_or(Value::Null);
+    let mut all = matrices.unwrap_or_default();
+    if let (true, Some(suite)) = (all.is_empty(), &suite) {
+        all.extend(bh_agent::lab_suite::scenarios(&dir, suite)?);
+    }
+    let scenarios: Vec<(String, Option<Vec<String>>)> = match (&matrix, &test) {
+        _ if !all.is_empty() => all.into_iter().map(|s| (s, None)).collect(),
+        (Some(matrix), _) => vec![(matrix.clone(), Some(rows))],
+        (None, Some(test)) => vec![(test.clone(), None)],
         (None, None) => return Err("nothing to run".into()),
     };
-    let first = jobs.first().ok_or("no rows to run")?.row.clone();
-    let queue: Vec<&str> = jobs.iter().map(|j| j.row.as_str()).collect();
+    let base = resolve(scenarios.first().map(|(s, _)| s.as_str()))?;
+    let mut jobs = Vec::new();
+    for (scenario, rows) in &scenarios {
+        let options = resolve(Some(scenario))?;
+        if scenarios.len() > 1 && some(&options.setup) == Some(scenario.as_str()) {
+            continue;
+        }
+        jobs.extend(scenario_jobs(&dir, scenario, rows.as_deref(), &env_vars, options)?);
+    }
+    let first = jobs.first().ok_or("no rows to run")?;
     let running = json!({
-        "matrix": matrix,
+        "matrix": first.scenario.starts_with("matrices/").then_some(&first.scenario),
+        "suite": suite,
         "test": test,
-        "row": first,
-        "queue": queue,
+        "row": first.row,
+        "queue": [],
+        "results": [],
+        "total": jobs.len(),
         "step": 0,
         "phase": "Preparing",
         "startedAt": now_ms(),
@@ -178,8 +260,15 @@ pub async fn lab_run(
         return Err("a lab run is already in progress".into());
     }
     let runner = state.get_runner().await.ok();
+    let previous = use_routes(&state.routes, &base.routes);
     std::thread::spawn(move || {
-        let outcome = execute(&store, &dir, runner, &jobs, serial, &options);
+        let outcome = execute(&app, &store, &dir, runner, &jobs, serial, &base);
+        if let Some(state) = app.try_state::<AppState>() {
+            state.host_stats.guard.clear();
+            if let Some(previous) = previous {
+                state.routes.write().unwrap_or_else(|e| e.into_inner()).enabled = previous;
+            }
+        }
         if let Err(error) = outcome {
             store.update_lab_run(|r| {
                 if r["stopped"] != true {
@@ -190,6 +279,44 @@ pub async fn lab_run(
         store.finish_lab_run();
     });
     Ok(())
+}
+
+fn scenario_jobs(dir: &Path, scenario: &str, rows: Option<&[String]>, env_vars: &Value, options: RunOptions) -> Result<Vec<Job>, String> {
+    let job = |row: &str, test: String, vars: Value, out: PathBuf| Job {
+        scenario: scenario.to_string(),
+        row: row.to_string(),
+        test,
+        vars: bh_agent::lab_env::merge_vars(env_vars, &vars),
+        out,
+        options: options.clone(),
+    };
+    if scenario.starts_with("matrices/") {
+        let names = match rows {
+            Some(rows) => rows.to_vec(),
+            None => bh_agent::lab::matrix_rows(dir, scenario)?,
+        };
+        return names
+            .iter()
+            .map(|row| bh_agent::lab::matrix_row(dir, scenario, row).map(|(test, vars, out)| job(row, test, vars, out)))
+            .collect();
+    }
+    bh_agent::lab::valid_test(dir, scenario)?;
+    let mut only = job(scenario, scenario.to_string(), Value::Null, bh_agent::lab::test_run_dir(dir, scenario));
+    if some(&only.options.setup) == Some(scenario) {
+        only.options.setup = None;
+    }
+    Ok(vec![only])
+}
+
+fn use_routes(table: &bh_proxy::SharedRoutes, ids: &[String]) -> Option<std::collections::HashSet<String>> {
+    if ids.is_empty() {
+        return None;
+    }
+    let mut active = table.write().unwrap_or_else(|e| e.into_inner());
+    let previous = active.enabled.clone();
+    let keys: Vec<String> = active.routes.iter().filter(|r| ids.contains(&r.id)).map(|r| r.key.clone()).collect();
+    active.enabled.extend(keys);
+    Some(previous)
 }
 
 fn stopped(store: &AgentStore) -> bool {
@@ -203,21 +330,31 @@ fn phase(store: &AgentStore, text: String) {
 }
 
 fn execute(
+    app: &tauri::AppHandle,
     store: &AgentStore,
     dir: &Path,
     runner: Option<Arc<RealRunner>>,
     jobs: &[Job],
     serial: Option<String>,
-    options: &RunOptions,
+    base: &RunOptions,
 ) -> Result<(), String> {
-    let needs_adb = some(&options.avd).is_some() || some(&options.apk).is_some() || options.clear_data;
+    let guard = base.guard_rules();
+    let needs_adb = some(&base.avd).is_some()
+        || jobs.iter().any(|j| {
+            let o = &j.options;
+            some(&o.apk).is_some() || o.clear_data || !o.grant.is_empty() || o.wait_updates
+        })
+        || base.sync_clock
+        || base.capture
+        || !guard.is_empty()
+        || !base.routes.is_empty();
     let runner = match (runner, needs_adb) {
         (Some(runner), _) => Some(runner),
         (None, true) => return Err("adb was not found; install the Android SDK platform tools".into()),
         (None, false) => None,
     };
     let mut serial = serial;
-    if let (Some(avd), Some(runner)) = (some(&options.avd), &runner) {
+    if let (Some(avd), Some(runner)) = (some(&base.avd), &runner) {
         phase(store, format!("Booting {avd}"));
         serial = Some(boot_avd(store, runner, avd)?);
         store.update_lab_run(|r| r["device"] = json!(serial));
@@ -225,44 +362,219 @@ fn execute(
     if stopped(store) {
         return Ok(());
     }
-    if let (Some(apk), Some(runner)) = (some(&options.apk), &runner) {
-        let target = serial.as_deref().ok_or("choose a device or an emulator to install the app on")?;
-        let name = Path::new(apk).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        phase(store, format!("Installing {name}"));
-        crate::commands::apks::install_blocking(runner, target, apk)?;
+    if base.sync_clock {
+        if let (Some(runner), Some(target)) = (&runner, serial.as_deref()) {
+            phase(store, "Checking the device clock".into());
+            sync_clock(runner, target)?;
+        }
+    }
+    if base.capture || !guard.is_empty() || !base.routes.is_empty() || jobs.iter().any(|j| j.options.wait_updates) {
+        let target = serial.clone().ok_or("choose a device or an emulator to capture its traffic")?;
+        phase(store, "Starting capture".into());
+        let port = tauri::async_runtime::block_on(crate::commands::capture::ensure_capture(app, &target))?;
+        if let Some(port) = port {
+            let _ = app.emit("lab-capture-started", json!({ "serial": target, "port": port }));
+        }
+    }
+    let stats = app.try_state::<AppState>().map(|s| s.host_stats.clone());
+    if let Some(stats) = &stats {
+        stats.guard.set(guard);
     }
     let program = argent_program();
-    for job in jobs {
+    let mut installed: Option<String> = None;
+    let mut signed_in: Option<String> = None;
+    for (index, job) in jobs.iter().enumerate() {
         if stopped(store) {
             return Ok(());
         }
+        let queue: Vec<&str> = jobs[index + 1..].iter().filter(|j| j.scenario == job.scenario).map(|j| j.row.as_str()).collect();
+        let matrix = job.scenario.starts_with("matrices/").then_some(&job.scenario);
         store.update_lab_run(|r| {
+            r["matrix"] = json!(matrix);
+            r["test"] = json!(matrix.is_none().then_some(&job.test));
             r["row"] = json!(job.row);
+            r["queue"] = json!(queue);
+            r["index"] = json!(index);
             r["step"] = json!(0);
             r["startedAt"] = json!(now_ms());
         });
-        if options.clear_data {
-            if let (Some(app), Some(runner), Some(target)) = (some(&options.app), &runner, serial.as_deref()) {
-                phase(store, format!("Clearing {app}"));
-                let out = runner.run(&["-s", target, "shell", "pm", "clear", app]).map_err(|e| e.to_string())?;
-                if !out.stdout.contains("Success") {
-                    return Err(format!("adb -s {target} shell pm clear {app}: {}", out.stdout.trim()));
-                }
+        let outcome = run_job(store, dir, &program, runner.as_ref(), serial.as_deref(), stats.as_deref(), job, &mut installed, &mut signed_in);
+        if stopped(store) {
+            return Ok(());
+        }
+        let (ok, error) = match outcome {
+            Ok(ok) => (ok, None),
+            Err(JobError::Fatal(error)) => {
+                record(store, job, false, Some(&error));
+                return Err(error);
+            }
+            Err(JobError::Failed(error)) => (false, Some(error)),
+        };
+        record(store, job, ok, error.as_deref());
+    }
+    Ok(())
+}
+
+enum JobError {
+    Failed(String),
+    Fatal(String),
+}
+
+fn record(store: &AgentStore, job: &Job, ok: bool, error: Option<&str>) {
+    store.update_lab_run(|r| {
+        if let Some(results) = r["results"].as_array_mut() {
+            results.push(json!({ "scenario": job.scenario, "row": job.row, "ok": ok, "error": error }));
+        }
+    });
+}
+
+fn warn(store: &AgentStore, text: String) {
+    store.update_lab_run(|r| match r["warnings"].as_array_mut() {
+        Some(list) => list.push(json!(text)),
+        None => r["warnings"] = json!([text]),
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_job(
+    store: &AgentStore,
+    dir: &Path,
+    program: &[String],
+    runner: Option<&Arc<RealRunner>>,
+    serial: Option<&str>,
+    stats: Option<&bh_proxy::HostStats>,
+    job: &Job,
+    installed: &mut Option<String>,
+    signed_in: &mut Option<String>,
+) -> Result<bool, JobError> {
+    let options = &job.options;
+    let app_id = some(&options.app);
+    if let (Some(apk), Some(runner)) = (some(&options.apk), runner) {
+        if installed.as_deref() != Some(apk) {
+            let target = serial.ok_or(JobError::Fatal("choose a device or an emulator to install the app on".into()))?;
+            let name = Path::new(apk).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            phase(store, format!("Installing {name}"));
+            crate::commands::apks::install_blocking(runner, target, apk).map_err(JobError::Fatal)?;
+            *installed = Some(apk.to_string());
+            *signed_in = None;
+        }
+    }
+    if let (true, Some(app_id), Some(runner), Some(target)) = (options.clear_data, app_id, runner, serial) {
+        phase(store, format!("Clearing {app_id}"));
+        let out = runner.run(&["-s", target, "shell", "pm", "clear", app_id]).map_err(|e| JobError::Fatal(e.to_string()))?;
+        if !out.stdout.contains("Success") {
+            return Err(JobError::Fatal(format!("adb -s {target} shell pm clear {app_id}: {}", out.stdout.trim())));
+        }
+        *signed_in = None;
+    }
+    if let (Some(app_id), Some(runner), Some(target)) = (app_id, runner, serial) {
+        for permission in &options.grant {
+            phase(store, format!("Granting {}", permission.rsplit('.').next().unwrap_or(permission)));
+            let out = runner.run(&["-s", target, "shell", "pm", "grant", app_id, permission]).map_err(|e| JobError::Fatal(e.to_string()))?;
+            if !out.success {
+                warn(store, format!("adb -s {target} shell pm grant {app_id} {permission}: {} {}", out.stdout.trim(), out.stderr.trim()));
             }
         }
-        if let Some(setup) = some(&options.setup) {
+    }
+    if let (true, Some(app_id), Some(runner), Some(target), Some(stats)) = (options.wait_updates, app_id, runner, serial, stats) {
+        wait_for_updates(store, runner, target, app_id, &stats.guard);
+    }
+    if stopped(store) {
+        return Ok(false);
+    }
+    if let Some(setup) = some(&options.setup) {
+        if signed_in.as_deref() != app_id.or(Some("")) {
             phase(store, "Signing in".into());
             let out = bh_agent::lab::test_run_dir(dir, setup);
-            let result = argent(store, dir, &program, setup, &job.vars, &out, serial.as_deref())?;
+            let result = argent(store, dir, program, setup, &job.vars, &out, serial).map_err(JobError::Fatal)?;
             if stopped(store) {
-                return Ok(());
+                return Ok(false);
             }
             if result["ok"] != true {
-                return Err(format!("setup test {setup} failed; its report is in {}", out.display()));
+                return Err(JobError::Failed(format!("sign-in test {setup} failed; its report is in {}", out.display())));
             }
+            *signed_in = Some(app_id.unwrap_or("").to_string());
         }
-        phase(store, "Running".into());
-        argent(store, dir, &program, &job.test, &job.vars, &job.out, serial.as_deref())?;
+    }
+    if let Some(stats) = stats {
+        stats.guard.take_hits();
+    }
+    phase(store, "Running".into());
+    let result = argent(store, dir, program, &job.test, &job.vars, &job.out, serial);
+    let hits = stats.map(|s| s.guard.take_hits()).unwrap_or_default();
+    if !hits.is_empty() {
+        annotate_guard(&job.out, &hits);
+    }
+    let result = result.map_err(JobError::Fatal)?;
+    Ok(result["ok"] == true)
+}
+
+fn wait_for_updates(store: &AgentStore, runner: &Arc<RealRunner>, serial: &str, app_id: &str, guard: &bh_proxy::RequestGuard) {
+    let launch = |runner: &Arc<RealRunner>| {
+        let _ = runner.run(&["-s", serial, "shell", "monkey", "-p", app_id, "-c", "android.intent.category.LAUNCHER", "1"]);
+    };
+    guard.watch();
+    phase(store, "Checking for app updates".into());
+    launch(runner);
+    let start = std::time::Instant::now();
+    let mut checked_at = None;
+    let mut downloaded_at = None;
+    let mut relaunched = false;
+    let outcome = loop {
+        if stopped(store) {
+            break None;
+        }
+        let elapsed = start.elapsed();
+        let seen = guard.seen();
+        let any = |needle: &str| seen.iter().any(|p| p.contains(needle));
+        if any("codepush/report_status/deploy") {
+            phase(store, "App update applied; waiting for the restart".into());
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            break Some("applied");
+        }
+        if checked_at.is_none() && any("codepush/update_check") {
+            checked_at = Some(elapsed);
+        }
+        if downloaded_at.is_none() && any("codepush/report_status/download") {
+            downloaded_at = Some(elapsed);
+            phase(store, "Downloading an app update".into());
+        }
+        match (checked_at, downloaded_at) {
+            (None, _) if elapsed.as_secs() >= 20 => break Some("no CodePush requests"),
+            (Some(at), None) if (elapsed - at).as_secs() >= 10 => break Some("no update"),
+            (_, Some(at)) if !relaunched && (elapsed - at).as_secs() >= 20 => {
+                let _ = runner.run(&["-s", serial, "shell", "am", "force-stop", app_id]);
+                launch(runner);
+                relaunched = true;
+            }
+            _ => {}
+        }
+        if elapsed.as_secs() >= 120 {
+            warn(store, format!("{app_id} downloaded an update but never reported it applied within 2 minutes"));
+            break None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    };
+    guard.unwatch();
+    store.update_lab_run(|r| r["update"] = json!(outcome));
+}
+
+fn annotate_guard(out: &Path, hits: &[String]) {
+    let path = out.join("run.json");
+    let Ok(mut run) = std::fs::read_to_string(&path).map_err(|_| ()).and_then(|t| serde_json::from_str::<Value>(&t).map_err(|_| ())) else {
+        return;
+    };
+    run["guard"] = json!(hits);
+    if let Ok(text) = serde_json::to_string_pretty(&run) {
+        let _ = std::fs::write(path, text);
+    }
+}
+
+fn sync_clock(runner: &Arc<RealRunner>, serial: &str) -> Result<(), String> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e| e.to_string())?;
+    let skew = bh_device::doctor::clock_skew_secs(runner.as_ref(), serial, now.as_secs() as i64);
+    if skew.is_some_and(|s| s.abs() > 60) {
+        bh_device::doctor::sync_clock(runner.as_ref(), serial, now.as_millis() as i64).map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -332,4 +644,234 @@ fn boot_avd(store: &AgentStore, runner: &Arc<RealRunner>, avd: &str) -> Result<S
 
 fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+const MIN_ARGENT: (u64, u64) = (0, 38);
+
+fn strip_escapes(text: &str) -> String {
+    let mut out = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match (c, chars.peek()) {
+            ('\u{1b}', Some(']')) => {
+                while let Some(c) = chars.next() {
+                    if c == '\u{7}' || (c == '\u{1b}' && chars.next_if_eq(&'\\').is_some()) {
+                        break;
+                    }
+                }
+            }
+            ('\u{1b}', Some('[')) => {
+                chars.next();
+                while chars.next().is_some_and(|c| !c.is_ascii_alphabetic()) {}
+            }
+            (c, _) if c.is_control() && c != '\n' => {}
+            (c, _) => out.push(c),
+        }
+    }
+    out
+}
+
+fn parse_version(text: &str) -> Option<(u64, u64, u64)> {
+    text.split(|c: char| !(c.is_ascii_digit() || c == '.')).find_map(|word| {
+        let parts: Vec<u64> = word.split('.').map(str::parse).collect::<Result<_, _>>().ok()?;
+        (parts.len() >= 2).then(|| (parts[0], parts[1], parts.get(2).copied().unwrap_or(0)))
+    })
+}
+
+fn argent_status() -> Value {
+    let mut command = std::process::Command::new(&argent_program()[0]);
+    command.args(&argent_program()[1..]).arg("--version").stdin(std::process::Stdio::null());
+    let shown = format!("{} -lic 'argent --version'", argent_program()[0]);
+    match command.output() {
+        Ok(out) => {
+            let text = strip_escapes(&format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)));
+            let version = out.status.success().then(|| parse_version(&text)).flatten();
+            let current = version.is_some_and(|(major, minor, _)| (major, minor) >= MIN_ARGENT);
+            json!({
+                "found": version.is_some(),
+                "ok": current,
+                "version": version.map(|(a, b, c)| format!("{a}.{b}.{c}")),
+                "minimum": format!("{}.{}", MIN_ARGENT.0, MIN_ARGENT.1),
+                "command": shown,
+                "output": text.trim().lines().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n"),
+            })
+        }
+        Err(e) => json!({ "found": false, "ok": false, "version": null, "minimum": format!("{}.{}", MIN_ARGENT.0, MIN_ARGENT.1), "command": shown, "output": e.to_string() }),
+    }
+}
+
+#[tauri::command]
+pub async fn lab_argent() -> Value {
+    tauri::async_runtime::spawn_blocking(argent_status).await.unwrap_or(Value::Null)
+}
+
+#[tauri::command]
+pub async fn lab_init(app: tauri::AppHandle, dir: String) -> Result<(), String> {
+    let path = PathBuf::from(&dir);
+    std::fs::create_dir_all(&path).map_err(|e| format!("{dir}: {e}"))?;
+    bh_agent::lab_env::init(&path)?;
+    lab_set_dir(app, dir).await
+}
+
+#[tauri::command]
+pub fn lab_create_environment(agent: State<'_, AgentState>, name: String, app: String) -> Result<String, String> {
+    bh_agent::lab_env::create(&lab_dir(&agent.store)?, &name, &app)
+}
+
+#[tauri::command]
+pub fn lab_save_environment(agent: State<'_, AgentState>, file: String, environment: Value) -> Result<String, String> {
+    bh_agent::lab_env::save(&lab_dir(&agent.store)?, &file, &environment)
+}
+
+#[tauri::command]
+pub fn lab_delete_environment(agent: State<'_, AgentState>, file: String) -> Result<(), String> {
+    bh_agent::lab_env::delete(&lab_dir(&agent.store)?, &file)
+}
+
+#[tauri::command]
+pub fn lab_set_secret(agent: State<'_, AgentState>, name: String, value: String) -> Result<(), String> {
+    bh_agent::lab_env::set_secret(&lab_dir(&agent.store)?, &name, &value)
+}
+
+#[tauri::command]
+pub fn lab_set_matrix_environment(agent: State<'_, AgentState>, file: String, environment: Option<String>) -> Result<(), String> {
+    bh_agent::lab::set_matrix_environment(&lab_dir(&agent.store)?, &file, environment.as_deref())
+}
+
+fn check(id: &str, title: &str, ok: bool, detail: String) -> Value {
+    json!({ "id": id, "title": title, "ok": ok, "detail": detail })
+}
+
+#[tauri::command]
+pub async fn lab_ready(
+    state: State<'_, AppState>,
+    agent: State<'_, AgentState>,
+    environment: String,
+    serial: Option<String>,
+) -> Result<Vec<Value>, String> {
+    let dir = lab_dir(&agent.store)?;
+    let env = bh_agent::lab_env::load(&dir, &environment)?;
+    let runner = state.get_runner().await.ok();
+    let lab = agent.store.lab().unwrap_or(Value::Null);
+    let loaded: Vec<String> = state.routes.read().unwrap_or_else(|e| e.into_inner()).routes.iter().map(|r| r.id.clone()).collect();
+    let mut checks = tauri::async_runtime::spawn_blocking(move || readiness(&dir, &env, &lab, runner, serial)).await.map_err(|e| e.to_string())?;
+    let wanted: Vec<String> = bh_agent::lab_env::load(&lab_dir(&agent.store)?, &environment)?["routes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str().map(String::from))
+        .collect();
+    if !wanted.is_empty() {
+        let missing: Vec<&str> = wanted.iter().filter(|id| !loaded.contains(id)).map(String::as_str).collect();
+        checks.push(check(
+            "routes",
+            "Routes",
+            missing.is_empty(),
+            if missing.is_empty() { format!("{} turned on during the run", wanted.join(", ")) } else { format!("Not loaded: {}; add its file in Routes", missing.join(", ")) },
+        ));
+    }
+    Ok(checks)
+}
+
+fn readiness(dir: &Path, env: &Value, lab: &Value, runner: Option<Arc<RealRunner>>, serial: Option<String>) -> Vec<Value> {
+    let mut checks = Vec::new();
+    let argent = argent_status();
+    checks.push(check(
+        "argent",
+        "Test robot",
+        argent["ok"] == true,
+        match argent["version"].as_str() {
+            Some(v) if argent["ok"] == true => format!("Argent {v}"),
+            Some(v) => format!("Argent {v} is older than {}; run npm i -g @swmansion/argent@latest", argent["minimum"].as_str().unwrap_or("")),
+            None => format!("Argent was not found: {}", argent["output"].as_str().unwrap_or("")),
+        },
+    ));
+    let avd = env["avd"].as_str().filter(|a| !a.is_empty());
+    let online = |s: &str| runner.as_ref().is_some_and(|r| bh_device::AdbDevice::new(r.as_ref(), s).boot_completed().unwrap_or(false));
+    let target = match (avd, &runner) {
+        (Some(avd), Some(r)) => emulator_serial(r, avd),
+        _ => serial.clone().filter(|s| online(s)),
+    };
+    checks.push(match (avd, &target, &runner) {
+        (_, _, None) => check("device", "Device", false, "adb was not found; install the Android SDK platform tools".into()),
+        (Some(avd), None, _) => check("device", "Device", true, format!("{} boots when the run starts", avd.replace('_', " "))),
+        (_, Some(s), _) => check("device", "Device", true, format!("{s} is online")),
+        (None, None, _) => check("device", "Device", false, "Pick a device in the top bar or set an emulator for this environment".into()),
+    });
+    let app = env["app"].as_str().unwrap_or_default();
+    match env["apk"].as_str().filter(|a| !a.is_empty()) {
+        Some(apk) if apk.starts_with("http") => checks.push(check("app", "App", true, "Downloaded and installed when the run starts".into())),
+        Some(apk) => {
+            let name = Path::new(apk).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            checks.push(check("app", "App", Path::new(apk).is_file(), if Path::new(apk).is_file() { format!("{name} is installed when the run starts") } else { format!("{apk} does not exist") }));
+        }
+        None => {
+            let installed = match (&runner, &target) {
+                (Some(r), Some(s)) => r.run(&["-s", s, "shell", "pm", "path", app]).map(|o| o.stdout.contains("package:")).unwrap_or(false),
+                _ => false,
+            };
+            checks.push(check("app", "App", installed, if installed { format!("{app} is installed") } else { format!("{app} is not installed; pick an APK for this environment") }));
+        }
+    }
+    let set: Vec<&str> = lab["secretsSet"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    let file = env["file"].as_str().unwrap_or_default();
+    let needed: Vec<String> = lab["environments"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|e| e["file"] == file)
+        .and_then(|e| e["secretsNeeded"].as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|v| v.as_str().map(str::to_owned))
+        .collect();
+    let missing: Vec<&String> = needed.iter().filter(|n| !set.contains(&n.as_str())).collect();
+    checks.push(check(
+        "account",
+        "Test account",
+        missing.is_empty(),
+        if needed.is_empty() {
+            "No secrets needed".into()
+        } else if missing.is_empty() {
+            format!("{} set", needed.join(", "))
+        } else {
+            format!("Missing {}", missing.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "))
+        },
+    ));
+    if let Some(sign_in) = env["sign_in"].as_str() {
+        let exists = dir.join(sign_in).is_file();
+        checks.push(check("sign_in", "Starts signed in", exists, if exists { sign_in.trim_start_matches(".argent/e2e/").into() } else { format!("{sign_in} does not exist") }));
+    }
+    if let (Some(r), Some(s)) = (&runner, &target) {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+        let skew = bh_device::doctor::clock_skew_secs(r.as_ref(), s, now);
+        let fine = skew.is_none_or(|k| k.abs() <= 60);
+        let synced = env["sync_clock"] == true;
+        checks.push(check(
+            "clock",
+            "Device clock",
+            fine || synced,
+            match skew {
+                Some(k) if !fine && synced => format!("{}; synced when the run starts", bh_device::doctor::describe_clock_skew(k)),
+                Some(k) if !fine => format!("{}; turn on Sync clock", bh_device::doctor::describe_clock_skew(k)),
+                _ => "In sync".into(),
+            },
+        ));
+    }
+    checks
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_version, strip_escapes};
+
+    #[test]
+    fn reads_argent_versions() {
+        assert_eq!(parse_version("0.38.0\n"), Some((0, 38, 0)));
+        assert_eq!(parse_version("argent v1.2.3"), Some((1, 2, 3)));
+        assert_eq!(parse_version("zsh: command not found: argent"), None);
+        let noisy = "\u{1b}]633;P;PromptType=oh-my-zsh\u{7}\u{1b}]633;P;HasRichCommandDetection=True\u{7}\u{1b}[0m0.38.0\n";
+        assert_eq!(strip_escapes(noisy), "0.38.0\n");
+        assert_eq!(parse_version(&strip_escapes(noisy)), Some((0, 38, 0)));
+    }
 }

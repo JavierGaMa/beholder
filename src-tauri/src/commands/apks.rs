@@ -61,6 +61,17 @@ pub async fn install_apk(state: State<'_, AppState>, serial: String, path: Strin
         .map_err(|e| e.to_string())?
 }
 
+#[tauri::command]
+pub async fn apk_package(path: String) -> Option<String> {
+    tokio::task::spawn_blocking(move || {
+        let aapt = find_aapt(RealSdkRunner::discover().ok()?.sdk_root())?;
+        read_apk_package(&aapt, Path::new(&path)).ok()
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 pub(crate) fn install_blocking(runner: &bh_device::RealRunner, serial: &str, path: &str) -> Result<(), String> {
     let device = bh_device::AdbDevice::new(runner, serial);
     let package = RealSdkRunner::discover()
