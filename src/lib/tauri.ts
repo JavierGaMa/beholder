@@ -28,6 +28,13 @@ export async function pickRouteFile(): Promise<string | null> {
   return typeof chosen === "string" ? chosen : null;
 }
 
+export async function pickFolder(): Promise<string | null> {
+  if (!isTauri) return null;
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const chosen = await open({ multiple: false, directory: true });
+  return typeof chosen === "string" ? chosen : null;
+}
+
 export async function pickApk(): Promise<string | null> {
   if (!isTauri) return null;
   const { open } = await import("@tauri-apps/plugin-dialog");

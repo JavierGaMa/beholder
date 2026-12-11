@@ -27,16 +27,34 @@ export interface LabRow {
   last: LabRun | null;
 }
 
+export interface LabRunOptions {
+  avd?: string;
+  apk?: string;
+  app?: string;
+  clear_data?: boolean;
+  setup?: string;
+}
+
 export interface LabMatrix {
   file: string;
   test: string;
   app?: string;
   prerequisite?: string;
   rows?: LabRow[];
+  run?: LabRunOptions;
+}
+
+export interface LabTest {
+  path: string;
+  last: LabRun | null;
 }
 
 export interface LabRunning {
-  matrix: string;
+  matrix: string | null;
+  test?: string | null;
+  phase?: string;
+  device?: string;
+  stopped?: boolean;
   row: string;
   queue: string[];
   step: number;
@@ -48,7 +66,7 @@ export interface LabRunning {
 
 export interface Lab {
   dir: string;
-  tests: string[];
+  tests: LabTest[];
   matrices: LabMatrix[];
   problems: { file: string; error: string }[];
   running: LabRunning | null;
