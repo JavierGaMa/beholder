@@ -1,5 +1,27 @@
 use bh_device::CommandRunner;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+const MIN_GAP: Duration = Duration::from_secs(3);
+
+#[derive(Default)]
+pub struct CaptureGate {
+    last: Mutex<HashMap<String, Instant>>,
+}
+
+impl CaptureGate {
+    pub fn admit(&self, name: &str, now: Instant) -> bool {
+        let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
+        last.retain(|_, at| now.saturating_duration_since(*at) < MIN_GAP);
+        if last.contains_key(name) {
+            return false;
+        }
+        last.insert(name.to_string(), now);
+        true
+    }
+}
 
 pub fn screens_dir(app_dir: &Path) -> PathBuf {
     app_dir.join("screenmap").join("screens")
@@ -38,6 +60,28 @@ pub fn adopt(dir: &Path, app: &str, name: &str) -> bool {
 mod tests {
     use super::*;
     use bh_device::FakeRunner;
+
+    #[test]
+    fn the_gate_admits_one_capture_per_screen_per_gap() {
+        let gate = CaptureGate::default();
+        let start = Instant::now();
+        assert!(gate.admit("HOME", start));
+        assert!(!gate.admit("HOME", start + Duration::from_millis(500)));
+        assert!(gate.admit("CART", start + Duration::from_millis(600)));
+        assert!(gate.admit("HOME", start + MIN_GAP));
+        assert!(!gate.admit("HOME", start + MIN_GAP + Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn the_gate_forgets_screens_after_the_gap() {
+        let gate = CaptureGate::default();
+        let start = Instant::now();
+        for i in 0..100 {
+            assert!(gate.admit(&format!("S{i}"), start));
+        }
+        assert!(gate.admit("LAST", start + MIN_GAP * 2));
+        assert_eq!(gate.last.lock().unwrap().len(), 1);
+    }
 
     #[test]
     fn adopt_moves_an_unnamed_screenshot_to_its_app() {

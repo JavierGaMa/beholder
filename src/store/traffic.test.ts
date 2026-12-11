@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MAX_EXCHANGES, MAX_WS_FRAMES, useTraffic } from "./traffic";
+import { MAX_EXCHANGES, MAX_WS_CONNECTIONS, MAX_WS_FRAMES, useTraffic } from "./traffic";
 import { hitKey } from "../features/routes/routes";
 import type { TrafficEvent } from "./types";
 
@@ -78,6 +78,22 @@ describe("traffic store bounds", () => {
     expect(st.order).toEqual([1]);
     expect(st.exchanges.size).toBe(1);
     expect(st.requestCount).toBe(2);
+  });
+
+  it("caps ws connections dropping closed ones first", () => {
+    useTraffic.getState().clear();
+    const events: TrafficEvent[] = [];
+    events.push({ type: "Ws", kind: "Opened", id: 1, url: "wss://keep.dev", opened_at: 1 } as never);
+    for (let id = 2; id <= MAX_WS_CONNECTIONS + 50; id += 1) {
+      events.push({ type: "Ws", kind: "Opened", id, url: `wss://x.dev/${id}`, opened_at: id } as never);
+      events.push({ type: "Ws", kind: "Closed", id, code: null, reason: null } as never);
+    }
+    useTraffic.getState().ingest(events);
+    const conns = useTraffic.getState().wsConnections;
+    expect(conns.size).toBe(MAX_WS_CONNECTIONS);
+    expect(conns.has(1)).toBe(true);
+    expect(conns.has(MAX_WS_CONNECTIONS + 50)).toBe(true);
+    expect(conns.has(2)).toBe(false);
   });
 
   it("caps ws frames keeping the newest", () => {

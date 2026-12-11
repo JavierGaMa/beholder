@@ -435,9 +435,18 @@ pub fn launch_emulator_detached(runner: &RealSdkRunner, avd_name: &str) -> Resul
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
-    cmd.spawn()
+    spawn_reaped(&mut cmd)
         .map_err(|e| DeviceError::Other(format!("failed to launch emulator: {e}")))?;
     Ok(())
+}
+
+fn spawn_reaped(cmd: &mut Command) -> std::io::Result<u32> {
+    let mut child = cmd.spawn()?;
+    let pid = child.id();
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(pid)
 }
 
 pub fn find_aapt(sdk_root: &Path) -> Option<PathBuf> {
@@ -618,6 +627,28 @@ mod tests {
         assert!(cmd
             .get_envs()
             .any(|(k, v)| k == "JAVA_HOME" && v == Some(OsStr::new("/opt/jbr"))));
+    }
+
+    #[cfg(unix)]
+    fn process_state(pid: u32) -> String {
+        let out = Command::new("ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_launched_process_that_exits_is_reaped() {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "exit 0"]);
+        let pid = spawn_reaped(&mut cmd).unwrap();
+        let start = std::time::Instant::now();
+        while start.elapsed() < std::time::Duration::from_secs(3) && !process_state(pid).is_empty() {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(process_state(pid), "");
     }
 
     #[test]
